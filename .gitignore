@@ -1,0 +1,8 @@
+# Python caches and local development environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.codex-venv/
+build/
+dist/
