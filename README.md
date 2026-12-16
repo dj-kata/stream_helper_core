@@ -1,0 +1,2 @@
+# stream_helper_core
+配信向けアプリ開発向けの共通ライブラリ
