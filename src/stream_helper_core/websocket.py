@@ -85,6 +85,7 @@ class WebSocketServer:
                 ) from exc
             self._server = await serve(
                 self._handle, self._host, self._port, origins=self._origins,
+                close_timeout=3,
             )
 
     async def stop(self) -> None:

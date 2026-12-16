@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import unittest
 
 from stream_helper_core.spout import (
-    SpoutReceiver, SpoutUnavailableError, _NativeSession, _Texture,
+    SpoutReceiver, SpoutUnavailableError, _NativeSession, _QtBackend, _Texture,
 )
 
 
@@ -97,6 +97,101 @@ class SpoutTests(unittest.TestCase):
         self.assertIsNone(receiver.latest_frame)
         self.assertFalse(receiver.status.connected)
         self.assertEqual(receiver.status.senders, ("Another sender",))
+
+    def test_timeout_preserves_diagnostics_for_missing_texture_or_invalid_size(self):
+        for dimensions, result in (((1, 1), False), ((0, 1), True)):
+            with self.subTest(dimensions=dimensions):
+                width, height = dimensions
+                native = Mock()
+                native.isConnected.return_value = True
+                native.receiveTexture.return_value = result
+                native.isUpdated.return_value = False
+                native.isFrameNew.return_value = False
+                native.getSenderWidth.return_value = width
+                native.getSenderHeight.return_value = height
+                texture = Mock(id=ctypes.c_uint(42))
+                session = _NativeSession(native, texture, "OBS")
+                clock = iter((0.0, 0.0, 6.0))
+                with patch("stream_helper_core.spout.time.monotonic", side_effect=lambda: next(clock)):
+                    with self.assertRaisesRegex(
+                        TimeoutError, f"receiveTexture={result}, isFrameNew=False, isUpdated=False, size={width}x{height}",
+                    ):
+                        SpoutReceiver("OBS")._receive(session)
+
+    def test_idle_sender_is_not_timed_out_and_frame_new_is_optional(self):
+        native = Mock()
+        raw_frame = object()
+        native.poll.side_effect = [
+            (False, False, None),
+            (False, False, None),
+            (True, True, raw_frame),
+            (True, True, raw_frame),
+        ]
+        native.senders.return_value = ("Other sender",)
+        seen = []
+        receiver = None
+
+        def frame_callback(frame):
+            seen.append(frame)
+            if len(seen) == 2:
+                receiver._stop.set()
+
+        receiver = SpoutReceiver("OBS", on_frame=frame_callback)
+        clock = iter((0.0, 0.0, 10.0, 20.0, 30.0))
+        with patch("stream_helper_core.spout.time.monotonic", side_effect=lambda: next(clock)):
+            receiver._receive(native)
+        self.assertEqual(seen, [raw_frame, raw_frame])
+        self.assertTrue(receiver.status.connected)
+
+    def test_stop_interrupts_native_retry_without_opening_another_session(self):
+        attempt = threading.Event()
+        closed = threading.Event()
+
+        class FakeBackend:
+            @contextmanager
+            def open(self, _name):
+                attempt.set()
+                raise RuntimeError("context unavailable")
+                yield
+
+            def close(self):
+                closed.set()
+
+        with patch("stream_helper_core.spout._QtBackend", FakeBackend):
+            receiver = SpoutReceiver("OBS", retry_interval=60)
+            self.addCleanup(receiver.stop)
+            receiver.start()
+            self.assertTrue(attempt.wait(2))
+            self.assertTrue(receiver.stop(timeout=1))
+            self.assertTrue(closed.is_set())
+            self.assertIsNone(receiver.status.error)
+
+    @unittest.skipUnless(find_spec("numpy"), "optional NumPy needed to test native RGB buffers")
+    def test_native_context_cleanup_after_receive_failure(self):
+        import numpy as np
+
+        backend = _QtBackend.__new__(_QtBackend)
+        backend._numpy = np
+        qt = Mock()
+        backend._context_class = Mock(return_value=qt)
+        backend._surface = Mock()
+        receiver = Mock()
+        receiver.receiveTexture.side_effect = RuntimeError("capture failed")
+        context_manager = Mock()
+        context_manager.__enter__ = Mock(return_value=receiver)
+        context_manager.__exit__ = Mock(return_value=False)
+        backend._spout = Mock(SpoutReceiver=Mock(return_value=context_manager))
+        gl = Mock()
+        gl.glGenTextures.side_effect = lambda _count, ident: setattr(ident._obj, "value", 42)
+
+        with patch("stream_helper_core.spout.ctypes.WinDLL", create=True, return_value=gl):
+            with self.assertRaisesRegex(RuntimeError, "capture failed"):
+                with backend.open("OBS") as session:
+                    session.poll(True)
+        receiver.setReceiverName.assert_called_once_with("OBS")
+        context_manager.__exit__.assert_called_once()
+        gl.glDeleteTextures.assert_called_once()
+        qt.doneCurrent.assert_called_once()
 
     @unittest.skipUnless(find_spec("numpy"), "optional NumPy needed to test native RGB buffers")
     def test_opengl_frame_is_immutable_and_independent_of_reused_buffer(self):

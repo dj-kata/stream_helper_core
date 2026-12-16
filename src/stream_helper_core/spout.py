@@ -200,7 +200,10 @@ class SpoutReceiver:
             if received:
                 last_success = now
             elif now - last_success >= self._frame_timeout:
-                raise TimeoutError(f"No Spout texture received for {self._frame_timeout:g} seconds.")
+                raise TimeoutError(
+                    f"No Spout texture received for {self._frame_timeout:g} seconds "
+                    f"({session.diagnostics})."
+                )
             status = SpoutStatus(connected=True, error=None if frame is not None else status.error)
             self._publish(status, frame)
             if frame is not None:
@@ -316,23 +319,33 @@ class _NativeSession:
         self._texture = texture
         self._sender_name = sender_name
         self._size: tuple[int, int] | None = None
+        self._last_receive: tuple[bool, bool, bool, int, int] | None = None
+
+    @property
+    def diagnostics(self) -> str:
+        if self._last_receive is None:
+            return "no samples"
+        result, new, updated, width, height = self._last_receive
+        return f"receiveTexture={result}, isFrameNew={new}, isUpdated={updated}, size={width}x{height}"
 
     def poll(self, read_due: bool) -> tuple[bool, bool, NDArray[uint8] | None]:
         receiver = self._receiver
-        result = receiver.receiveTexture(self._texture.id.value, _GL_TEXTURE_2D, False, 0)
+        result = bool(receiver.receiveTexture(self._texture.id.value, _GL_TEXTURE_2D, False, 0))
         if not receiver.isConnected():
             self._size = None
             return False, False, None
         width, height = int(receiver.getSenderWidth()), int(receiver.getSenderHeight())
+        updated, new = bool(receiver.isUpdated()), bool(receiver.isFrameNew())
+        self._last_receive = (result, new, updated, width, height)
         if width <= 0 or height <= 0:
             return True, False, None
         size = (width, height)
-        if receiver.isUpdated() or size != self._size:
+        if updated or size != self._size:
             self._texture.resize(*size)
             self._size = size
-            return True, bool(result), None
-        frame = self._texture.read_rgb() if result and (read_due or receiver.isFrameNew()) else None
-        return True, bool(result), frame
+            return True, result, None
+        frame = self._texture.read_rgb() if result and (read_due or new) else None
+        return True, result, frame
 
     def wait(self) -> None:
         self._receiver.waitFrameSync(self._sender_name, 16)
