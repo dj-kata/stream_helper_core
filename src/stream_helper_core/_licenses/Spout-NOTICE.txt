@@ -1,0 +1,4 @@
+Spout OpenGL receive setup and texture readback were adapted and modified from:
+https://github.com/dj-kata/sdvx_helper/blob/ac55999f91e4934e12b5257507058334694dbcaf/src/spout_capture.py
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/4539f25ab698adf7730c176f9bc53d37371d104e/src/spout_capture.py
+These source repositories distribute that code under the Apache License, Version 2.0; see Apache-2.0.txt.
