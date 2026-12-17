@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stream-helper-core"
-version = "0.1.0"
+version = "0.3.0"
 description = "Shared building blocks for streaming helper applications"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,3 +13,17 @@ dependencies = []
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["stream_helper_core*"]
+
+[project.optional-dependencies]
+qt = ["PySide6>=6.7"]
+updates = ["packaging>=24", "requests>=2.32.4,<3"]
+websocket = ["websockets>=15"]
+obs = ["obsws-python>=1.8,<2"]
+spout = [
+    "spoutgl==0.1.1; sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and python_version < '3.14'",
+    "PySide6>=6.7; sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and python_version < '3.14'",
+    "numpy>=1.26; sys_platform == 'win32' and platform_machine == 'AMD64' and implementation_name == 'cpython' and python_version < '3.14'",
+]
+
+[tool.setuptools.package-data]
+stream_helper_core = ["_licenses/*.txt"]
