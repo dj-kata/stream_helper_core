@@ -7,6 +7,8 @@
 | `loopback_http` | なし | 公開ファイル、ポート、サーバーとURLの管理 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
 | `obs` | `[obs]` | 選ぶシーンやソース、再接続のタイミング、UI |
+| `qt` | `[qt]` | ワーカーの処理、GUIへの反映、停止順序 |
+| `github_update` | `[updates]` | 確認UI、展開・exeの差し替え・再起動 |
 | `spout` | `[spout]` | 送信元の選択、リサイズ、描画・認識、UI |
 
 このリポジトリのチェックアウトからは、必要な機能だけ選んでインストールできます。
@@ -14,6 +16,7 @@
 ```sh
 python -m pip install .
 python -m pip install '.[websocket,obs]'
+python -m pip install '.[qt,updates]'
 # Windows x64でSpoutを使用する場合
 python -m pip install '.[spout]'
 ```
@@ -85,11 +88,57 @@ receiver.stop()
 
 Spoutのネイティブ入出力手順の一部は [SDVX Helper](https://github.com/dj-kata/sdvx_helper/blob/main/src/spout_capture.py) と [打鍵カウンタ](https://github.com/dj-kata/inf_daken_counter_obsw/blob/main/src/spout_capture.py)（Apache-2.0）を基にしています。[ライセンス](src/stream_helper_core/_licenses/Apache-2.0.txt)
 
+## Qtとワーカーの受け渡し
+
+`QtRelay` はGUIスレッドで作り、他のスレッドから `post(value)` を呼びます。受信側の
+`received` は所有するQtスレッドで発行されます。打鍵のように取りこぼせないイベントは既定のFIFO、
+プレビューだけなら `latest=True` で未処理のフレームを最新の1枚に置き換えます。
+データはコピーされないため、投稿後に変更されない値を渡してください。
+親ウィジェットを破棄する前に `close()` を呼べば、遅れて届いたワーカー結果は無視されます。
+
+```python
+from stream_helper_core.qt import QtRelay, QtShutdownPoll
+
+relay = QtRelay(parent=window, latest=True)
+relay.received.connect(window.draw_preview)
+# worker側: relay.post(frame)
+
+poll = QtShutdownPoll(lambda: not worker.is_alive(), parent=window)
+poll.finished.connect(window.finish_close)
+# GUI側: relay.close(); stop_event.set(); poll.start()
+```
+
+停止要求と解放の順番はアプリが決めます。`QtShutdownPoll` のチェックにブロッキングな
+`join()` を入れず、完了状態のみを見ます。チェックの例外は `failed` で通知され、ポーリングは止まります。
+SpoutのQtサーフェスやOpenGLコンテキストの所有スレッドは変えません。
+
+## GitHubリリースからの更新準備
+
+```python
+from pathlib import Path
+from stream_helper_core.github_update import GitHubReleases, download_verified_asset
+
+github = GitHubReleases("owner", "game-tool")
+release = github.latest(include_prereleases=False)
+update = github.inspect(release, current_version="1.2.0", asset_name="game-tool.zip")
+if update.asset:
+    # 確認ダイアログで了承を得たあと、アプリが用意した一時ディレクトリへ保存。
+    asset = update.asset
+    download_verified_asset(asset.url, Path("staging/game-tool.zip"), asset.digest)
+```
+
+新しいリリースに配布物がまだ揃っていなくても、ノートを表示できます。
+ダウンロードは同じディレクトリの部分ファイルに書き、GitHubのSHA-256と一致するときだけ
+保存先に移します。エラー時に既存ファイルを上書きしません。展開・差し替え・再起動の判断と
+失敗時の画面表示はアプリ側です。SHA-256比較は配布元の情報との照合で、独立した署名検証ではありません。
+
 ## テスト
 
 ```sh
-python -m pip install '.[websocket,obs]'
+python -m pip install '.[websocket,obs,qt,updates]'
 python -m unittest discover -s tests -v
 ```
 
 HTTPとWebSocketはlocalhostで通信します。OBS操作とSpoutの受信制御はテスト用バックエンドでも検証します。Windows/OBSの実機での映像受信やビルドは、これらのテストに含みません。
+
+Qtはヘッドレスのイベントループ、GitHubの更新処理はHTTPの代替応答で検証します。
