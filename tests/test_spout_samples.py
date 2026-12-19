@@ -122,3 +122,16 @@ class SampleTests(unittest.TestCase):
         self.assertEqual(len(logs.records), 2)
         self.assertGreater(seen[-1].generation, seen[0].generation)
         self.assertGreater(seen[-1].completed_ns, seen[0].completed_ns)
+
+    def test_failed_new_flag_and_pending_success(self):
+        for interval in (0, .05):
+            for failures, expected in (
+                ([10], [(0, False), (150, True)]),
+                ([50], [(0, False), (60, False)] if interval else
+                 [(0, False), (10, False), (150, True)]),
+            ):
+                with self.subTest(interval=interval, failures=failures):
+                    samples, _ = self.run_clock(interval=interval, failures=failures)
+                    self.assertEqual([(s.rgb, s.fallback) for s in samples], expected)
+                    self.assertEqual([s.sequence for s in samples],
+                                     list(range(1, len(expected) + 1)))

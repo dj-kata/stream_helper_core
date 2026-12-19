@@ -441,7 +441,7 @@ class _NativeSession:
             self._texture.resize(*size)
             self._size = size
             return True, result, None
-        self._pending_new |= new
+        self._pending_new |= result and new
         if not result:
             return True, False, None
 
