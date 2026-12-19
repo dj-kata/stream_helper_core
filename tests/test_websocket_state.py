@@ -1,7 +1,7 @@
 import asyncio
 from importlib.util import find_spec
 import json
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -205,3 +205,30 @@ class StateTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(pub.detach(peer), pub.aclose(), pub.aclose())
         self.assertEqual(pub.client_count, 0)
         self.assertFalse(pub._tasks)
+
+    async def test_overlapping_publish_uses_post_encode_admission_order(self):
+        entered, release = Event(), Event()
+
+        def encode(key, value):
+            if value == "old":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("old encoder was not released")
+            return json.dumps(value)
+
+        pub = self.make(encode=encode)
+        existing, late = Peer(), Peer()
+        pub.attach(existing, ["a"])
+        old = asyncio.create_task(asyncio.to_thread(pub.publish, "a", "old"))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            self.assertTrue(await asyncio.to_thread(pub.publish, "a", "new"))
+            await until(lambda: existing.sent == ["new"])
+        finally:
+            release.set()
+            accepted = await old
+        self.assertTrue(accepted)
+        await until(lambda: existing.sent == ["new", "old"])
+        pub.attach(late, ["a"])
+        await until(lambda: late.sent)
+        self.assertEqual(late.sent, ["old"])
