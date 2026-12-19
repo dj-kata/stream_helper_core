@@ -1,0 +1,5 @@
+Audio output selection and WAV processing in voice_audio.py were adapted from:
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/67c830134f93393a70e4643e7e2026c9187673b3/src/voice_audio.py
+The source is distributed under the Apache License, Version 2.0. See Apache-2.0.txt.
+Only the four helpers were moved; QAudioSink playback, event loops and worker
+threads remain application responsibilities.

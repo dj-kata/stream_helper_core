@@ -16,6 +16,7 @@ include = ["stream_helper_core*"]
 
 [project.optional-dependencies]
 qt = ["PySide6>=6.7"]
+audio = ["numpy>=1.26", "PySide6>=6.7"]
 updates = ["packaging>=24", "requests>=2.32.4,<3"]
 websocket = ["websockets>=15"]
 obs = ["obsws-python>=1.8,<2"]

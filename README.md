@@ -8,6 +8,7 @@
 | `network_info` | なし | 使用するNICの選択・保存、URLの組み立て、公開範囲 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
 | `obs` | `[obs]` | 選ぶシーンやソース、再接続のタイミング、UI |
+| `voice_audio` | `[audio]` | 再生、デバイスIDの保存、音量、停止とタイムアウト |
 | `qt` | `[qt]` | ワーカーの処理、GUIへの反映、停止順序 |
 | `github_update` | `[updates]` | 確認UI、展開・exeの差し替え・再起動 |
 | `spout` | `[spout]` | 送信元の選択、リサイズ、描画・認識、UI |
@@ -18,6 +19,7 @@
 python -m pip install .
 python -m pip install '.[websocket,obs]'
 python -m pip install '.[qt,updates]'
+python -m pip install '.[audio]'
 # Windows x64でSpoutを使用する場合
 python -m pip install '.[spout]'
 ```
@@ -37,6 +39,30 @@ from stream_helper_core.loopback_http import LoopbackHTTPServer, NoCacheStaticRe
 `stream_helper_core.network_info.get_local_ipv4_interfaces()` は候補の `name` と `address` を返します。Windowsでは `ipconfig` の見出しを名前に使い、取得できない場合はアドレスを名前に使います。アドレスだけなら `get_local_ipv4_addresses()` を使えます。Windows以外のフォールバックはホスト名解決とルーティングに基づく候補の取得で、実NICをすべて列挙するものではありません。列挙は同期処理で、設定画面など必要なときだけ呼んでください。待ち受けアドレスは変更しません。
 
 [打鍵カウンタの実装](https://github.com/dj-kata/inf_daken_counter_obsw/blob/0d2b3bf6ebaeef2c331b44516f16b2944ae15b5d/src/network_info.py)（Apache-2.0）からIPv4列挙処理を移植しています。
+
+## 音声出力と WAV
+
+`[audio]` をインストールすると、Qt の音声出力一覧と PCM WAV の処理を利用できます。
+空のデバイスIDは既定出力を選び、指定IDが見つからなければ例外を返します。
+WAV は 8・16・32 bit PCM を扱い、パンは -100〜100 の範囲で、中央以外ではモノラルをステレオにします。
+再生の開始・監視や出力デバイスの抜き差しへの対応はアプリ側の責務です。
+
+```python
+from pathlib import Path
+
+from stream_helper_core.voice_audio import (
+    apply_pan, audio_output_devices, resolve_audio_device, wav_pcm,
+)
+
+outputs = audio_output_devices()  # [(デバイスIDのhex文字列, 説明), ...]
+device = resolve_audio_device("")  # 既定出力
+pcm, audio_format = wav_pcm(Path("voice.wav").read_bytes())
+pcm, audio_format = apply_pan(pcm, audio_format, -25)
+# device, pcm, audio_format をアプリ側の再生処理に渡す
+```
+
+比較計測: `python benchmarks/voice_audio.py /path/to/inf_daken_counter_obsw/src/voice_audio.py`。
+旧版と同じ入力でPCM・形式の一致を確認し、0.15秒と30秒のWAVについて変換時間を交互に測ります。再生時間は計測しません。
 
 ## WebSocket
 
