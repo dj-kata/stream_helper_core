@@ -1,0 +1,5 @@
+The rotating log handler setup in logging_utils.py is based on the Apache-2.0
+implementation in inf_daken_counter_obsw:
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/67c830134f93393a70e4643e7e2026c9187673b3/src/logger.py
+See Apache-2.0.txt. Path, formatter, level and console policy remain in the
+calling app; the library adds per-process sharing and lifecycle management.

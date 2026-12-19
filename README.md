@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `loopback_http` | なし | 公開ファイル、ポート、サーバーとURLの管理 |
 | `network_info` | なし | 使用するNICの選択・保存、URLの組み立て、公開範囲 |
+| `logging_utils` | なし | ファイル名・親ディレクトリ、書式、ログレベル、コンソールと伝播 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
 | `obs` | `[obs]` | 選ぶシーンやソース、再接続のタイミング、UI |
 | `voice_audio` | `[audio]` | 再生、デバイスIDの保存、音量、停止とタイムアウト |
@@ -242,6 +243,32 @@ if update.asset:
 ダウンロードは同じディレクトリの部分ファイルに書き、GitHubのSHA-256と一致するときだけ
 保存先に移します。エラー時に既存ファイルを上書きしません。展開・差し替え・再起動の判断と
 失敗時の画面表示はアプリ側です。SHA-256比較は配布元の情報との照合で、独立した署名検証ではありません。
+
+## ローテーションログ
+
+設定時に `attach_rotating_file_handler` を呼ぶと、同じ解決済みパスのファイルを同一プロセス内で共有します。ハンドラーを使う全呼び出しで、ローテーション設定と同じフォーマッターインスタンスを指定してください。異なる設定がすでに登録されている場合は `ValueError` になります。ロガー取得関数から繰り返し設定する場合は、アプリのモジュール定数としてフォーマッターを1つ作って共用します。親ディレクトリはアプリが作成します。
+
+```python
+import logging
+from pathlib import Path
+
+from stream_helper_core.logging_utils import attach_rotating_file_handler
+
+path = Path("log/example.log")
+path.parent.mkdir(parents=True, exist_ok=True)
+logger = logging.getLogger("example")
+logger.setLevel(logging.INFO)
+logger.propagate = False
+handler = attach_rotating_file_handler(
+    logger, path, max_bytes=2 * 1024 * 1024, backup_count=3,
+    formatter=logging.Formatter("%(levelname)s %(message)s"),
+)
+logger.info("started")
+# 本ファイルへの出力を全て終了した後（通常のプロセス終了時はlogging.shutdownが実行）:
+handler.close()
+```
+
+`close()` はこの関数で登録した全ロガーからハンドラーを取り外します。同じ呼び出しを複数回しても重複登録されず、close後は再作成できます。共有はこのAPI経由で行い、同じパスを外部ハンドラーや別プロセスから同時に開く運用は対象外です。読み込みだけでログやディレクトリを作成しません。
 
 ## テスト
 
