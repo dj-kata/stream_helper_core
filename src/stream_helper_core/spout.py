@@ -234,28 +234,20 @@ class SpoutReceiver:
         if self._converter is not None:
             session.set_converter(self._converter)
         last_success = time.monotonic()
-        last_read: float | None = None
         next_sender_check = 0.0
         status = SpoutStatus(error=self.status.error)
         while not self._stop.is_set():
             now = time.monotonic()
-            # Some senders never signal isFrameNew even when receiveTexture works.
-            elapsed = math.inf if last_read is None else round(now - last_read, 9)
-            connected, received, frame = session.poll(
-                elapsed >= 0.1, allowed=elapsed >= self.read_interval,
-            )
+            connected, received, frame = session.poll(read_interval=self.read_interval)
             completed_ns = time.perf_counter_ns() if frame is not None else 0
             if self._stop.is_set():
                 return
             invalidate = getattr(session, "invalidated", False) is True
-            if invalidate:
-                last_read = None
             if not connected:
                 if status.connected or now >= next_sender_check:
                     status = SpoutStatus(senders=session.senders(), error=status.error)
                     self._publish(status)
                     next_sender_check = now + 1.0
-                last_read = None
                 self._stop.wait(0.05)
                 continue
             if not status.connected:
@@ -273,7 +265,6 @@ class SpoutReceiver:
                 fallback=getattr(session, "fallback", False) is True,
             )
             if sample is not None:
-                last_read = now
                 if self._on_frame is not None or self._on_sample is not None:
                     try:
                         if self._on_sample is not None:
@@ -406,6 +397,7 @@ class _NativeSession:
         self._receiver = receiver
         self._texture = texture
         self._sender_name = sender_name
+        self._last_read_ns: int | None = None
         self._pending_new = False
         self._size: tuple[int, int] | None = None
         self._last_receive: tuple[bool, bool, bool, int, int] | None = None
@@ -420,12 +412,18 @@ class _NativeSession:
     def set_converter(self, converter: Callable) -> None:
         self._texture.converter = converter
 
-    def poll(self, read_due: bool, *, allowed: bool = True) -> tuple[bool, bool, NDArray[uint8] | None]:
+    def _reset_read(self) -> None:
+        self._pending_new = False
+        self._last_read_ns = None
+
+    def poll(
+        self, read_due: bool | None = None, *, read_interval: float = 0.0,
+    ) -> tuple[bool, bool, NDArray[uint8] | None]:
         self.invalidated = False
         receiver = self._receiver
         result = bool(receiver.receiveTexture(self._texture.id.value, _GL_TEXTURE_2D, False, 0))
         if not receiver.isConnected():
-            self._pending_new = False
+            self._reset_read()
             self._size = None
             return False, False, None
         width, height = int(receiver.getSenderWidth()), int(receiver.getSenderHeight())
@@ -433,23 +431,33 @@ class _NativeSession:
         self._last_receive = (result, new, updated, width, height)
         if width <= 0 or height <= 0:
             self.invalidated = self._size is not None
-            self._pending_new = False
+            self._reset_read()
             self._size = None
             return True, False, None
         size = (width, height)
         if updated or size != self._size:
-            self._pending_new = False
+            self._reset_read()
             self.invalidated = True
             self._texture.resize(*size)
             self._size = size
             return True, result, None
         self._pending_new |= new
-        frame = None
-        if result and allowed and (read_due or self._pending_new):
-            self.fallback = not self._pending_new
-            frame = self._texture.read_rgb()
-            self._pending_new = False
-        return True, result, frame
+        if not result:
+            return True, False, None
+
+        # receiveTexture can block. Pace successful read starts, not poll starts.
+        start_ns = time.monotonic_ns()
+        elapsed = (math.inf if self._last_read_ns is None
+                   else (start_ns - self._last_read_ns) / 1_000_000_000)
+        if read_due is None:
+            read_due = elapsed >= 0.1
+        if elapsed < read_interval or not (read_due or self._pending_new):
+            return True, True, None
+        self.fallback = not self._pending_new
+        frame = self._texture.read_rgb()
+        self._last_read_ns = start_ns
+        self._pending_new = False
+        return True, True, frame
 
     def wait(self) -> None:
         self._receiver.waitFrameSync(self._sender_name, 16)

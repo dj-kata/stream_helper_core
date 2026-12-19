@@ -34,7 +34,7 @@ class SampleTests(unittest.TestCase):
         native.waitFrameSync.side_effect = advance
         with patch.object(rx._stop, "wait", advance), patch(
             "stream_helper_core.spout.time.monotonic", side_effect=lambda: tick / 1000
-        ):
+        ), patch("stream_helper_core.spout.time.monotonic_ns", lambda: tick * 10**6):
             rx._receive(session)
         self.assertIs(samples[-1], rx.latest_sample)
         self.assertEqual(samples[-1].rgb, rx.latest_frame)
