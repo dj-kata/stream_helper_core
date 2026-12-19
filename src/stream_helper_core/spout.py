@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import math
 import platform
 import sys
 import threading
@@ -62,6 +63,15 @@ class SpoutStatus:
     error: str | None = None
 
 
+@dataclass(frozen=True, eq=False)
+class FrameSample:
+    rgb: NDArray[uint8]
+    generation: int
+    sequence: int
+    completed_ns: int
+    fallback: bool
+
+
 class SpoutReceiver:
     """Keep the latest full-size RGB frame from a named Windows Spout sender.
 
@@ -75,6 +85,9 @@ class SpoutReceiver:
         sender_name: str,
         *,
         on_frame: Callable[[NDArray[uint8]], None] | None = None,
+        on_sample: Callable[[FrameSample], None] | None = None,
+        rgb_converter: Callable[[NDArray[uint8]], NDArray[uint8]] | None = None,
+        read_interval: float = 0.0,
         retry_interval: float = 2.0,
         frame_timeout: float = 5.0,
     ):
@@ -83,7 +96,11 @@ class SpoutReceiver:
         if retry_interval <= 0 or frame_timeout <= 0:
             raise ValueError("retry_interval and frame_timeout must be positive")
         self._sender_name = sender_name
+        if on_sample is not None and on_frame is not None:
+            raise ValueError("Choose either on_sample or on_frame")
+        self._on_sample = on_sample
         self._on_frame = on_frame
+        self._converter = rgb_converter
         self._retry_interval = retry_interval
         self._frame_timeout = frame_timeout
         self._stop = threading.Event()
@@ -94,7 +111,25 @@ class SpoutReceiver:
         self._status = SpoutStatus()
         self._generation = self._sequence = 0
         self._next_callback_log = 0.0
-        self._frame: NDArray[uint8] | None = None
+        self._sample: FrameSample | None = None
+        self.read_interval = read_interval
+
+    @property
+    def read_interval(self) -> float:
+        with self._lock:
+            return self._interval
+
+    @read_interval.setter
+    def read_interval(self, seconds: float) -> None:
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("read_interval must be finite and nonnegative")
+        with self._lock:
+            self._interval = seconds
+
+    @property
+    def latest_sample(self) -> FrameSample | None:
+        with self._lock:
+            return self._sample
 
     @staticmethod
     def check_dependencies() -> None:
@@ -109,8 +144,8 @@ class SpoutReceiver:
     @property
     def latest_frame(self) -> NDArray[uint8] | None:
         """A read-only H×W×3 uint8 array, or None until a frame is available."""
-        with self._lock:
-            return self._frame
+        sample = self.latest_sample
+        return sample.rgb if sample is not None else None
 
     def _check_owner(self) -> None:
         if self._owner is not None and self._owner != threading.get_ident():
@@ -161,22 +196,26 @@ class SpoutReceiver:
 
     def _publish(
         self, status: SpoutStatus, frame: NDArray[uint8] | None = None,
-        *, invalidate: bool = False,
-    ) -> bool:
+        *, invalidate: bool = False, completed_ns: int = 0, fallback: bool = False,
+    ) -> FrameSample | None:
         # Admission and stop share one lock. join waits for admitted callbacks.
         with self._lock:
             if status.connected and self._stop.is_set():
-                return False
+                return None
             if invalidate or (status.connected and not self._status.connected):
                 self._generation += 1
                 self._sequence = 0
-                self._frame = None
-            if frame is not None:
-                self._sequence += 1
+                self._sample = None
             self._status = status
-            if frame is not None or not status.connected:
-                self._frame = frame
-            return True
+            if not status.connected:
+                self._sample = None
+            if frame is None:
+                return None
+            self._sequence += 1
+            self._sample = FrameSample(
+                frame, self._generation, self._sequence, completed_ns, fallback,
+            )
+            return self._sample
 
     def _run(self, backend: _QtBackend) -> None:
         while not self._stop.is_set():
@@ -192,6 +231,8 @@ class SpoutReceiver:
         self._publish(SpoutStatus())
 
     def _receive(self, session: _NativeSession) -> None:
+        if self._converter is not None:
+            session.set_converter(self._converter)
         last_success = time.monotonic()
         last_read: float | None = None
         next_sender_check = 0.0
@@ -199,8 +240,11 @@ class SpoutReceiver:
         while not self._stop.is_set():
             now = time.monotonic()
             # Some senders never signal isFrameNew even when receiveTexture works.
-            read_due = last_read is None or now - last_read >= 0.1
-            connected, received, frame = session.poll(read_due)
+            elapsed = math.inf if last_read is None else round(now - last_read, 9)
+            connected, received, frame = session.poll(
+                elapsed >= 0.1, allowed=elapsed >= self.read_interval,
+            )
+            completed_ns = time.perf_counter_ns() if frame is not None else 0
             if self._stop.is_set():
                 return
             invalidate = getattr(session, "invalidated", False) is True
@@ -224,13 +268,18 @@ class SpoutReceiver:
                     f"({session.diagnostics})."
                 )
             status = SpoutStatus(connected=True, error=None if frame is not None else status.error)
-            if not self._publish(status, frame, invalidate=invalidate):
-                return
-            if frame is not None:
+            sample = self._publish(
+                status, frame, invalidate=invalidate, completed_ns=completed_ns,
+                fallback=getattr(session, "fallback", False) is True,
+            )
+            if sample is not None:
                 last_read = now
-                if self._on_frame is not None:
+                if self._on_frame is not None or self._on_sample is not None:
                     try:
-                        self._on_frame(frame)
+                        if self._on_sample is not None:
+                            self._on_sample(sample)
+                        elif self._on_frame is not None:
+                            self._on_frame(sample.rgb)
                     except Exception:
                         if now >= self._next_callback_log:
                             logger.exception(
@@ -286,6 +335,7 @@ class _Texture:
     def __init__(self, gl: Any, numpy: Any):
         self.gl = gl
         self._numpy = numpy
+        self.converter = None
         self._pixels: Any = None
         self.id = ctypes.c_uint()
         uint, sint = ctypes.c_uint, ctypes.c_int
@@ -335,7 +385,18 @@ class _Texture:
             self._pixels.ctypes.data_as(ctypes.c_void_p),
         )
         # Copy: the next texture read must not mutate an already published frame.
-        frame = self._pixels[:, :, :3].copy()
+        if self.converter is None:
+            frame = self._pixels[:, :, :3].copy()
+        else:
+            frame = self.converter(self._pixels)
+            np = self._numpy
+            if (not isinstance(frame, np.ndarray) or frame.dtype != np.uint8
+                    or frame.shape != (*self._pixels.shape[:2], 3)):
+                raise ValueError("rgb_converter must return H×W×3 uint8")
+            if not frame.flags.owndata or not frame.flags.c_contiguous or np.shares_memory(
+                frame, self._pixels
+            ):
+                frame = frame.copy(order="C")
         frame.setflags(write=False)
         return frame
 
@@ -345,6 +406,7 @@ class _NativeSession:
         self._receiver = receiver
         self._texture = texture
         self._sender_name = sender_name
+        self._pending_new = False
         self._size: tuple[int, int] | None = None
         self._last_receive: tuple[bool, bool, bool, int, int] | None = None
 
@@ -355,11 +417,15 @@ class _NativeSession:
         result, new, updated, width, height = self._last_receive
         return f"receiveTexture={result}, isFrameNew={new}, isUpdated={updated}, size={width}x{height}"
 
-    def poll(self, read_due: bool) -> tuple[bool, bool, NDArray[uint8] | None]:
+    def set_converter(self, converter: Callable) -> None:
+        self._texture.converter = converter
+
+    def poll(self, read_due: bool, *, allowed: bool = True) -> tuple[bool, bool, NDArray[uint8] | None]:
         self.invalidated = False
         receiver = self._receiver
         result = bool(receiver.receiveTexture(self._texture.id.value, _GL_TEXTURE_2D, False, 0))
         if not receiver.isConnected():
+            self._pending_new = False
             self._size = None
             return False, False, None
         width, height = int(receiver.getSenderWidth()), int(receiver.getSenderHeight())
@@ -367,15 +433,22 @@ class _NativeSession:
         self._last_receive = (result, new, updated, width, height)
         if width <= 0 or height <= 0:
             self.invalidated = self._size is not None
+            self._pending_new = False
             self._size = None
             return True, False, None
         size = (width, height)
         if updated or size != self._size:
+            self._pending_new = False
             self.invalidated = True
             self._texture.resize(*size)
             self._size = size
             return True, result, None
-        frame = self._texture.read_rgb() if result and (read_due or new) else None
+        self._pending_new |= new
+        frame = None
+        if result and allowed and (read_due or self._pending_new):
+            self.fallback = not self._pending_new
+            frame = self._texture.read_rgb()
+            self._pending_new = False
         return True, result, frame
 
     def wait(self) -> None:

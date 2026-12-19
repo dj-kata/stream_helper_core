@@ -90,6 +90,23 @@ receiver.stop()
 
 Spoutのネイティブ入出力手順の一部は [SDVX Helper](https://github.com/dj-kata/sdvx_helper/blob/main/src/spout_capture.py) と [打鍵カウンタ](https://github.com/dj-kata/inf_daken_counter_obsw/blob/main/src/spout_capture.py)（Apache-2.0）を基にしています。[ライセンス](src/stream_helper_core/_licenses/Apache-2.0.txt)
 
+### 世代付きの受信と読み戻し周期
+
+```python
+def consume(sample):
+    print(sample.generation, sample.sequence, sample.completed_ns, sample.fallback)
+
+receiver = SpoutReceiver("source", on_sample=consume, read_interval=1 / 20)
+receiver.read_interval = 0  # 解析中は読み戻しの制限を解除
+sample = receiver.latest_sample  # プロパティ。未受信・失効時は None
+```
+
+`on_sample` と `on_frame` は択一です。受信スレッドで読み戻しごとに通知し、再開・再確保で世代が変わります。連番は世代内の読み戻し順で、送信元の全画像の取得は保証しません。`completed_ns` は変換完了時の `perf_counter_ns()`、`rgb` は従来の `latest_frame` と同じ画像です。
+
+`read_interval` は有限の非負秒（既定0）。制限中も監視を続け、新着があれば期限以降に1回読みます。新着フラグなしでも100 ms以上かつ指定間隔以上で読みます（`fallback=True`）。世代変更時には待ちを解除します。
+
+既定のNumPy変換を置き換えるには、アプリで `import cv2` し、コンストラクターに `rgb_converter=lambda rgba: cv2.cvtColor(rgba, cv2.COLOR_RGBA2RGB)` を渡します。入力RGBAは再利用されるため変更・保持禁止です。向きと寸法を維持したRGB uint8を返してください。ビューと非連続配列はコピーし、独立した所有配列はそのまま読み取り専用にします。返却した所有配列の再利用・後からの書き換えは禁止です。変換例外や不正な型・形状は受信エラーとして状態に記録し、再接続します。
+
 ## Qtとワーカーの受け渡し
 
 `QtRelay` はGUIスレッドで作り、他のスレッドから `post(value)` を呼びます。受信側の
