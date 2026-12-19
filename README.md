@@ -5,6 +5,7 @@
 | モジュール | 追加依存 | 各アプリに残すもの |
 | --- | --- | --- |
 | `loopback_http` | なし | 公開ファイル、ポート、サーバーとURLの管理 |
+| `network_info` | なし | 使用するNICの選択・保存、URLの組み立て、公開範囲 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
 | `obs` | `[obs]` | 選ぶシーンやソース、再接続のタイミング、UI |
 | `qt` | `[qt]` | ワーカーの処理、GUIへの反映、停止順序 |
@@ -30,6 +31,12 @@ python -m pip install '.[spout]'
 ```python
 from stream_helper_core.loopback_http import LoopbackHTTPServer, NoCacheStaticRequestHandler
 ```
+
+## ローカルIPv4アドレス
+
+`stream_helper_core.network_info.get_local_ipv4_interfaces()` は候補の `name` と `address` を返します。Windowsでは `ipconfig` の見出しを名前に使い、取得できない場合はアドレスを名前に使います。アドレスだけなら `get_local_ipv4_addresses()` を使えます。Windows以外のフォールバックはホスト名解決とルーティングに基づく候補の取得で、実NICをすべて列挙するものではありません。列挙は同期処理で、設定画面など必要なときだけ呼んでください。待ち受けアドレスは変更しません。
+
+[打鍵カウンタの実装](https://github.com/dj-kata/inf_daken_counter_obsw/blob/0d2b3bf6ebaeef2c331b44516f16b2944ae15b5d/src/network_info.py)（Apache-2.0）からIPv4列挙処理を移植しています。
 
 ## WebSocket
 
