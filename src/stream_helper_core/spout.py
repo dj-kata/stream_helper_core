@@ -92,6 +92,8 @@ class SpoutReceiver:
         self._owner: int | None = None
         self._backend: _QtBackend | None = None
         self._status = SpoutStatus()
+        self._generation = self._sequence = 0
+        self._next_callback_log = 0.0
         self._frame: NDArray[uint8] | None = None
 
     @staticmethod
@@ -144,7 +146,8 @@ class SpoutReceiver:
         self._check_owner()
         if self._thread is None:
             return True
-        self._stop.set()
+        with self._lock:
+            self._stop.set()
         self._thread.join(timeout)
         if self._thread.is_alive():
             return False
@@ -158,11 +161,22 @@ class SpoutReceiver:
 
     def _publish(
         self, status: SpoutStatus, frame: NDArray[uint8] | None = None,
-    ) -> None:
+        *, invalidate: bool = False,
+    ) -> bool:
+        # Admission and stop share one lock. join waits for admitted callbacks.
         with self._lock:
+            if status.connected and self._stop.is_set():
+                return False
+            if invalidate or (status.connected and not self._status.connected):
+                self._generation += 1
+                self._sequence = 0
+                self._frame = None
+            if frame is not None:
+                self._sequence += 1
             self._status = status
             if frame is not None or not status.connected:
                 self._frame = frame
+            return True
 
     def _run(self, backend: _QtBackend) -> None:
         while not self._stop.is_set():
@@ -187,6 +201,11 @@ class SpoutReceiver:
             # Some senders never signal isFrameNew even when receiveTexture works.
             read_due = last_read is None or now - last_read >= 0.1
             connected, received, frame = session.poll(read_due)
+            if self._stop.is_set():
+                return
+            invalidate = getattr(session, "invalidated", False) is True
+            if invalidate:
+                last_read = None
             if not connected:
                 if status.connected or now >= next_sender_check:
                     status = SpoutStatus(senders=session.senders(), error=status.error)
@@ -197,7 +216,7 @@ class SpoutReceiver:
                 continue
             if not status.connected:
                 last_success = now
-            if received:
+            if received and not invalidate:
                 last_success = now
             elif now - last_success >= self._frame_timeout:
                 raise TimeoutError(
@@ -205,14 +224,22 @@ class SpoutReceiver:
                     f"({session.diagnostics})."
                 )
             status = SpoutStatus(connected=True, error=None if frame is not None else status.error)
-            self._publish(status, frame)
+            if not self._publish(status, frame, invalidate=invalidate):
+                return
             if frame is not None:
                 last_read = now
                 if self._on_frame is not None:
                     try:
                         self._on_frame(frame)
                     except Exception:
-                        logger.exception("Spout frame callback failed")
+                        if now >= self._next_callback_log:
+                            logger.exception(
+                                "Spout callback failed generation=%d sequence=%d",
+                                self._generation, self._sequence,
+                            )
+                            self._next_callback_log = now + 5
+                    else:
+                        self._next_callback_log = 0.0
             if not self._stop.is_set():
                 if received:
                     session.wait()
@@ -329,6 +356,7 @@ class _NativeSession:
         return f"receiveTexture={result}, isFrameNew={new}, isUpdated={updated}, size={width}x{height}"
 
     def poll(self, read_due: bool) -> tuple[bool, bool, NDArray[uint8] | None]:
+        self.invalidated = False
         receiver = self._receiver
         result = bool(receiver.receiveTexture(self._texture.id.value, _GL_TEXTURE_2D, False, 0))
         if not receiver.isConnected():
@@ -338,9 +366,12 @@ class _NativeSession:
         updated, new = bool(receiver.isUpdated()), bool(receiver.isFrameNew())
         self._last_receive = (result, new, updated, width, height)
         if width <= 0 or height <= 0:
+            self.invalidated = self._size is not None
+            self._size = None
             return True, False, None
         size = (width, height)
         if updated or size != self._size:
+            self.invalidated = True
             self._texture.resize(*size)
             self._size = size
             return True, result, None

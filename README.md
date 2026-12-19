@@ -86,6 +86,8 @@ receiver.stop()
 
 フレームは送信元サイズのRGB（読み取り専用の `height × width × 3` のNumPy配列）。向き・サイズの補正はアプリ側です。オプションの `on_frame` は受信スレッドで呼ばれます。そこでGUIを操作せず、QtシグナルなどでGUIスレッドへ渡してください。依存・プラットフォームを先に確認するには `SpoutReceiver.check_dependencies()` を使います。
 
+同じサイズで新着がない間は画像を保持します。再確保・無効寸法・切断では次の有効画像まで `latest_frame` は `None` です。停止要求後に読み戻しが終わった画像は破棄します。通知開始済みの場合は完了を待ち、`stop()` が `False` ならGUI側から再度停止を確認してから再開してください。通知例外は連続時に5秒間隔で記録し、受信を継続します。
+
 Spoutのネイティブ入出力手順の一部は [SDVX Helper](https://github.com/dj-kata/sdvx_helper/blob/main/src/spout_capture.py) と [打鍵カウンタ](https://github.com/dj-kata/inf_daken_counter_obsw/blob/main/src/spout_capture.py)（Apache-2.0）を基にしています。[ライセンス](src/stream_helper_core/_licenses/Apache-2.0.txt)
 
 ## Qtとワーカーの受け渡し
