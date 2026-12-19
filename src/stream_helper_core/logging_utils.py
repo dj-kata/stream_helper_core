@@ -7,7 +7,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 from threading import RLock
-from weakref import WeakSet, WeakValueDictionary
+from weakref import ref, WeakSet, WeakValueDictionary
 
 _lock = RLock()
 _handlers: WeakValueDictionary[str, _SharedHandler] = WeakValueDictionary()
@@ -17,7 +17,8 @@ class _SharedHandler(RotatingFileHandler):
     def __init__(self, path, key, *, max_bytes, backup_count, encoding, formatter):
         self._key = key
         self._loggers: WeakSet[logging.Logger] = WeakSet()
-        self._delivery_token = object()
+        self._last_record: ref[logging.LogRecord] | None = None
+        self._overlapping_records: WeakValueDictionary[int, logging.LogRecord] = WeakValueDictionary()
         self._settings = (max_bytes, backup_count, encoding, formatter)
         super().__init__(path, maxBytes=max_bytes, backupCount=backup_count, encoding=encoding)
         self.setFormatter(formatter)
@@ -27,18 +28,20 @@ class _SharedHandler(RotatingFileHandler):
             return
         # If this handler is attached to both the child and an ancestor,
         # propagation can otherwise send the same record to this file twice.
-        token = self._delivery_token
-        delivered = getattr(record, "_sh_core_log_deliveries", None)
-        if delivered is token:
+        # Handler.handle() holds this handler's lock during emit. Keep
+        # identity tracking per file, off the record and only while it lives.
+        # Most writes can use only the latest weak reference. Preserve older
+        # live records separately if other threads or handlers interleave.
+        last = self._last_record
+        previous = last() if last is not None else None
+        if previous is record:
             return
-        if delivered is None:
-            record._sh_core_log_deliveries = token
-        elif isinstance(delivered, set):
-            if token in delivered:
-                return
-            delivered.add(token)
-        else:
-            record._sh_core_log_deliveries = {delivered, token}
+        overlapping = self._overlapping_records
+        if overlapping and overlapping.get(id(record)) is record:
+            return
+        if previous is not None:
+            overlapping[id(previous)] = previous
+        self._last_record = ref(record)
         super().emit(record)
 
     def close(self):
@@ -51,6 +54,8 @@ class _SharedHandler(RotatingFileHandler):
                 for logger in list(self._loggers):
                     logger.removeHandler(self)
                 self._loggers.clear()
+                self._last_record = None
+                self._overlapping_records.clear()
                 if _handlers.get(self._key) is self:
                     del _handlers[self._key]
 

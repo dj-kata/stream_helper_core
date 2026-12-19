@@ -1,4 +1,6 @@
+import gc
 from io import StringIO
+import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,8 +8,14 @@ import tempfile
 from threading import Barrier
 import unittest
 from unittest.mock import patch
+from weakref import ref
 
 from stream_helper_core import logging_utils
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps(vars(record), ensure_ascii=False)
 
 
 class RotatingHandlerTests(unittest.TestCase):
@@ -70,6 +78,67 @@ class RotatingHandlerTests(unittest.TestCase):
         child.info("record")
         self.assertEqual(console.getvalue().splitlines(), ["record"])
         self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["record"])
+
+    def test_json_handler_before_and_after_shared_file_handler(self):
+        logger = self.logger("json")
+        before, after = StringIO(), StringIO()
+
+        def attach_json(stream):
+            handler = logging.StreamHandler(stream)
+            handler.setFormatter(JsonFormatter())
+            logger.addHandler(handler)
+            self.addCleanup(handler.close)
+
+        attach_json(before)
+        self.attach(logger)
+        attach_json(after)
+        logger.info("日本語")
+        self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["日本語"])
+        first, second = json.loads(before.getvalue()), json.loads(after.getvalue())
+        self.assertEqual(first["msg"], "日本語")
+        self.assertNotIn("_sh_core_log_deliveries", first)
+        # Text formatting may set the standard "message" field.
+        self.assertEqual(second.pop("message"), "日本語")
+        self.assertEqual(second, first)
+
+    def test_shared_handler_can_format_json_and_deduplicates_per_destination(self):
+        root = self.logger("output")
+        leaf = self.logger("output.child", propagate=True)
+        other = self.path.with_name("other.log")
+        formatter = JsonFormatter()
+        for logger in (root, leaf):
+            self.attach(logger, max_bytes=4096, formatter=formatter)
+            self.attach(logger, other, max_bytes=4096, formatter=formatter)
+        leaf.info("record")
+        for path in (self.path, other):
+            (line,) = path.read_text(encoding="utf-8").splitlines()
+            record = json.loads(line)
+            self.assertEqual(record["msg"], "record")
+            self.assertNotIn("_sh_core_log_deliveries", record)
+
+    def test_interleaved_live_records_are_each_written_once(self):
+        logger = self.logger("interleaved")
+        handler = self.attach(logger)
+        first = logger.makeRecord(logger.name, logging.INFO, "", 0, "first", (), None)
+        second = logger.makeRecord(logger.name, logging.INFO, "", 0, "second", (), None)
+        third = logger.makeRecord(logger.name, logging.INFO, "", 0, "third", (), None)
+        for record in (first, second, first, third, second, first):
+            handler.handle(record)
+        self.assertEqual(self.path.read_text(encoding="utf-8").splitlines(), ["first", "second", "third"])
+
+    def test_delivery_tracking_does_not_keep_records_alive(self):
+        logger = self.logger("memory")
+        handler = self.attach(logger)
+        tracked = []
+        for _ in range(100):
+            record = logger.makeRecord(logger.name, logging.INFO, "", 0, "entry", (), None)
+            tracked.append(ref(record))
+            handler.handle(record)
+        del record
+        gc.collect()
+        self.assertTrue(all(record_ref() is None for record_ref in tracked))
+        self.assertEqual(len(handler._overlapping_records), 0)
+        self.assertIsNone(handler._last_record())
 
     def test_distinct_files_and_unrelated_handlers_are_unchanged(self):
         logger = self.logger("example", propagate=True)
