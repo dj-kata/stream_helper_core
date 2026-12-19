@@ -20,6 +20,16 @@ class WebSocketPeer:
 
     def __init__(self, connection: ServerConnection):
         self._connection = connection
+        self._closing = False
+
+    @property
+    def path(self) -> str:
+        """Request target, including the query string."""
+        return self._connection.request.path
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        self._closing = True
+        await self._connection.close(code, reason)
 
     @property
     def remote_address(self) -> object:
@@ -48,6 +58,7 @@ class WebSocketServer:
         host: str = "127.0.0.1",
         origins: Sequence[str | None] | None = (None,),
         on_connect: Callable[[WebSocketPeer], Awaitable[None]] | None = None,
+        on_disconnect: Callable[[WebSocketPeer], Awaitable[None]] | None = None,
         on_message: Callable[[WebSocketPeer, str | bytes], Awaitable[None]] | None = None,
     ):
         if not host:
@@ -56,6 +67,7 @@ class WebSocketServer:
         self._port = port
         self._origins = None if origins is None else tuple(origins)
         self._on_connect = on_connect
+        self._on_disconnect = on_disconnect
         self._on_message = on_message
         self._server: Server | None = None
         self._lifecycle = asyncio.Lock()
@@ -110,6 +122,8 @@ class WebSocketServer:
         try:
             if self._on_connect is not None:
                 await self._on_connect(peer)
+            if peer._closing or connection.close_code is not None:
+                return
             self._peers.add(peer)
             async for message in connection:
                 if self._on_message is not None:
@@ -118,6 +132,8 @@ class WebSocketServer:
             pass
         finally:
             self._peers.discard(peer)
+            if self._on_disconnect is not None:
+                await self._on_disconnect(peer)
 
     async def broadcast(self, message: str | bytes) -> int:
         """Send to each ready client; return the count whose send completed."""

@@ -53,6 +53,48 @@ async def serve_count_updates(updates):
 
 アプリ側で所有する同じasyncioループ上で起動・停止・配信します。Qtなどの別スレッドから送る場合は `asyncio.run_coroutine_threadsafe(server.broadcast_json(data), loop)` でそのループに渡します。
 
+### 最新状態を購読する場合
+
+`broadcast` と `broadcast_json` は `on_connect` 完了後の接続への実送信成功件数を返します。初回状態や再送を含めて順序を管理する場合は、同じ状態を以下の経路に統一します。
+
+```python
+import json
+from stream_helper_core.state_publisher import StatePublisher
+from stream_helper_core.websocket import WebSocketServer
+
+async def run(stop_event):
+    pub = StatePublisher(
+        ["meter", "phase"], limit=16, timeout=2, close_code=1013,
+        encode=lambda k, v: json.dumps({"key": k, "value": v}, allow_nan=False),
+    )
+
+    async def subscribe(peer):
+        if peer.path != "/panel?view=small":
+            await peer.close(1008, "unknown view")
+            return
+        pub.attach(peer, ["meter"])  # 許可したキーだけ登録
+
+    async def receive(peer, message):
+        if message == "refresh":
+            pub.replay(peer)
+
+    try:
+        pub.publish("meter", {})
+        async with WebSocketServer(
+            8765, on_connect=subscribe, on_message=receive, on_disconnect=pub.detach,
+            origins=["http://127.0.0.1:8766"],
+        ):
+            pub.publish("phase", 1, ordered=True, group="starting")
+            await stop_event.wait()
+    finally:
+        await pub.aclose()
+```
+
+- サーバーのループ上で生成・購読・再送・解除します。`peer.path` はクエリを含みます。認証は登録前に完了させてください。`on_disconnect` は拒否・初期化失敗時も呼ばれ、`await pub.detach(peer)` は繰り返せます。サーバーは再起動可能です。`aclose()` 後は新しい配信器を作ります。
+- `publish` だけは別スレッドからも呼べます。発行元で1回エンコードし、既定では値のみをJSONにします。独自関数はスレッド安全にし、文字列かbytesを返してください。失敗時は呼び出し元に例外が返り、前の値を保持します。未発行キーは送信せず、空辞書・Noneも値として扱います。
+- 通常は発行側と接続側でキーごとに未送信の最新1件を保持し、最初の投入順に送ります。`ordered=True` はFIFOで、同じキーの未送信の通常値を置き換えます。連続する同一キー・同一 `group` の遷移だけを統合し、省略時は統合しません。初回と再送は選択キーの最新値です。
+- 戻り値は受付結果です。発行側のFIFOが `limit` を超えると待機分を今回分も含め最新値にまとめ、履歴欠落を `False` で知らせます。終了後も `False`（受付なし）です。接続側のFIFO超過・送信例外・1通の送信期限超過では、その接続のみ購読解除して切断を試みます。終了時は未送信分を破棄します。
+
 ## OBS WebSocket v5
 
 ```python
