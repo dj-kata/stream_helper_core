@@ -53,6 +53,65 @@ async def serve_count_updates(updates):
 
 アプリ側で所有する同じasyncioループ上で起動・停止・配信します。Qtなどの別スレッドから送る場合は `asyncio.run_coroutine_threadsafe(server.broadcast_json(data), loop)` でそのループに渡します。
 
+### 最新状態を購読する場合
+
+`broadcast` と `broadcast_json` は `on_connect` 完了後の接続への実送信成功件数を返します。初回状態や再送を含めて順序を管理する場合は、同じ状態を以下の経路に統一します。
+
+```python
+import json
+from stream_helper_core.state_publisher import StatePublisher
+from stream_helper_core.websocket import WebSocketServer
+
+async def run(stop_event):
+    pub = StatePublisher(
+        ["meter", "phase"], limit=16, timeout=2, close_code=1013,
+        encode=lambda k, v: json.dumps({"key": k, "value": v}, allow_nan=False),
+    )
+
+    async def subscribe(peer):
+        if peer.path != "/panel?view=small":
+            await peer.close(1008, "unknown view")
+            return
+        pub.attach(peer, ["meter"])  # 許可したキーだけ登録
+
+    async def receive(peer, message):
+        if message == "refresh":
+            pub.replay(peer)
+
+    try:
+        pub.publish("meter", {})
+        async with WebSocketServer(
+            8765, on_connect=subscribe, on_message=receive, on_disconnect=pub.detach,
+            origins=["http://127.0.0.1:8766"],
+        ):
+            pub.publish("phase", 1, ordered=True, group="starting")
+            await stop_event.wait()
+    finally:
+        await pub.aclose()
+```
+
+- サーバーのループ上で生成・購読・再送・解除します。`peer.path` はクエリを含みます。認証は登録前に完了させてください。`on_disconnect` は拒否・初期化失敗時も呼ばれ、`await pub.detach(peer)` は繰り返せます。サーバーは再起動可能です。`aclose()` 後は新しい配信器を作ります。
+- `publish` だけは別スレッドからも呼べます。発行元で1回エンコードし、既定では値のみをJSONにします。独自関数はスレッド安全にし、文字列かbytesを返してください。失敗時は呼び出し元に例外が返り、前の値を保持します。未発行キーは送信せず、空辞書・Noneも値として扱います。
+- 同一キーは単一の発行元を推奨します。複数スレッドの呼び出しが重なると、エンコード後にロックを取得してキューに入れた順に受け付けます。生成順・呼び出し開始順は保証しません。古い値の変換が遅いと、新しい値の送信後に古い値を受け付け、次の初回同期でも古い値を送ることがあります。生成順が必要な通常状態はアプリ側でキーごとに発行を直列化し、生成元の世代と更新番号を確認して古い値を発行前に除外してください。
+- 通常は発行側と接続側でキーごとに未送信の最新1件を保持し、最初の投入順に送ります。`ordered=True` はFIFOで、同じキーの未送信の通常値を置き換えます。連続する同一キー・同一 `group` の遷移だけを統合し、省略時は統合しません。初回と再送は選択キーの最新値です。
+- 戻り値の `True` は受付成功を示します。送信完了は保証せず、未送信の通常値は置換され得ます。発行側のFIFOが `limit` を超えると待機分を今回分も含め最新値にまとめ、履歴欠落を `False` で知らせます。終了後も `False`（受付なし）です。接続側のFIFO超過・送信例外・1通の送信期限超過では、その接続のみ購読解除して切断を試みます。終了時は未送信分を破棄します。
+
+### 状態配信の移植時に確認するコスト
+
+`publish` は待機中の値を集約する**前**に発行スレッドで毎回エンコードします。接続がない場合や対象キーの購読者がいない場合も同じです。購読者が増えても変換は発行1回につき1回です。これにより、発行後の辞書の変更が送信内容に混入せず、変換例外を発行元で処理できます。
+
+リポジトリ直下で `PYTHONPATH=src python benchmarks/state_publish.py` を実行すると、約121 KBの合成JSONで発行コストを比較できます。10回の予熱を除き、同じキーに連続発行する間はイベントループを進めません。下表はLinux・CPython 3.12での1回あたりの所要時間（p95、ms）の一例です。ネットワーク送信・描画は含みません。
+
+| 発行回数 | 接続なし | 別キーのみ1接続 | 対象キー3接続 | 最終値 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 0.4553 | 0.3944 | 0.3837 | 99 |
+| 1,000 | 0.4056 | 0.3794 | 0.3534 | 999 |
+| 10,000 | 0.3408 | 0.3641 | 0.3858 | 9999 |
+
+全条件でループの処理予約と発行側の待機は各1件、変換回数は発行回数と同じでした。ループ再開後、対象キーの購読者だけに最終値を各1回送信しました。
+
+移植前に実データと発行頻度で計測し、発行元の処理時間の予算を超える場合に限り、不変スナップショットの所有権を明示的に渡す別経路を検討してください。遅延変換する場合も、初回・再要求・ライブで変換結果を共有し、ロック外で変換して失敗時は直前の正常値を保持する必要があります。
+
 ## OBS WebSocket v5
 
 ```python
@@ -86,7 +145,26 @@ receiver.stop()
 
 フレームは送信元サイズのRGB（読み取り専用の `height × width × 3` のNumPy配列）。向き・サイズの補正はアプリ側です。オプションの `on_frame` は受信スレッドで呼ばれます。そこでGUIを操作せず、QtシグナルなどでGUIスレッドへ渡してください。依存・プラットフォームを先に確認するには `SpoutReceiver.check_dependencies()` を使います。
 
+同じサイズで新着がない間は画像を保持します。再確保・無効寸法・切断では次の有効画像まで `latest_frame` は `None` です。停止要求後に読み戻しが終わった画像は破棄します。通知開始済みの場合は完了を待ち、`stop()` が `False` ならGUI側から再度停止を確認してから再開してください。通知例外は連続時に5秒間隔で記録し、受信を継続します。
+
 Spoutのネイティブ入出力手順の一部は [SDVX Helper](https://github.com/dj-kata/sdvx_helper/blob/main/src/spout_capture.py) と [打鍵カウンタ](https://github.com/dj-kata/inf_daken_counter_obsw/blob/main/src/spout_capture.py)（Apache-2.0）を基にしています。[ライセンス](src/stream_helper_core/_licenses/Apache-2.0.txt)
+
+### 世代付きの受信と読み戻し周期
+
+```python
+def consume(sample):
+    print(sample.generation, sample.sequence, sample.completed_ns, sample.fallback)
+
+receiver = SpoutReceiver("source", on_sample=consume, read_interval=1 / 20)
+receiver.read_interval = 0  # 解析中は読み戻しの制限を解除
+sample = receiver.latest_sample  # プロパティ。未受信・失効時は None
+```
+
+`on_sample` と `on_frame` は択一です。受信スレッドで読み戻しごとに通知し、再開・再確保で世代が変わります。連番は世代内の読み戻し順で、送信元の全画像の取得は保証しません。`completed_ns` は変換完了時の `perf_counter_ns()`、`rgb` は従来の `latest_frame` と同じ画像です。
+
+`read_interval` は有限の非負秒（既定0）。受信と寸法確認を終えた後に、前回成功した読み戻しの開始からの経過時間で判定します。変換時間も間隔に含めます。制限中も監視を続け、受信成功時の新着だけを保留し、期限以降に1回読みます。途中の受信失敗では保留を消しません。新着フラグなしでも100 ms以上かつ指定間隔以上で読みます（`fallback=True`）。世代変更時には待ちを解除します。
+
+既定のNumPy変換を置き換えるには、アプリで `import cv2` し、コンストラクターに `rgb_converter=lambda rgba: cv2.cvtColor(rgba, cv2.COLOR_RGBA2RGB)` を渡します。入力RGBAは再利用されるため変更・保持禁止です。向きと寸法を維持したRGB uint8を返してください。ビューと非連続配列はコピーし、独立した所有配列はそのまま読み取り専用にします。返却した所有配列の再利用・後からの書き換えは禁止です。変換例外や不正な型・形状は受信エラーとして状態に記録し、再接続します。
 
 ## Qtとワーカーの受け渡し
 
