@@ -1,0 +1,7 @@
+The four Pillow drawing helpers in image_draw.py were adapted from:
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/519a41a36289b23f05fbd18375ecddb09b99d6ea/src/result_stats_writer.py
+The source is distributed under the Apache License, Version 2.0. See Apache-2.0.txt.
+The four methods were converted to standalone functions with an optional Pillow
+dependency; app layouts, colors, metrics, graph drawing, compositing and saving
+were not moved. The benchmark reuses the source application's preview fixture
+from the same revision instead of copying fixture data.

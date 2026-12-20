@@ -10,6 +10,7 @@
 | `logging_utils` | なし | ファイル名・親ディレクトリ、書式、ログレベル、コンソールと伝播 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
 | `obs` | `[obs]` | 選ぶシーンやソース、再接続のタイミング、UI |
+| `image_draw` | `[image]` | 配置・色・表示内容・画像合成と保存 |
 | `voice_audio` | `[audio]` | 再生、デバイスIDの保存、音量、停止とタイムアウト |
 | `qt` | `[qt]` | ワーカーの処理、GUIへの反映、停止順序 |
 | `github_update` | `[updates]` | 確認UI、展開・exeの差し替え・再起動 |
@@ -22,6 +23,7 @@ python -m pip install .
 python -m pip install '.[websocket,obs]'
 python -m pip install '.[qt,updates]'
 python -m pip install '.[audio]'
+python -m pip install '.[image]'
 # Windows x64でSpoutを使用する場合
 python -m pip install '.[spout]'
 ```
@@ -108,6 +110,35 @@ pcm, audio_format = apply_pan(pcm, audio_format, -25)
 
 比較計測: `python benchmarks/voice_audio.py /path/to/inf_daken_counter_obsw/src/voice_audio.py`。
 旧版と同じ入力でPCM・形式の一致を確認し、0.15秒と30秒のWAVについて変換時間を交互に測ります。再生時間は計測しません。
+
+## Pillowの描画補助
+
+`[image]` を選ぶと、`load_font`、`truncate_text`、`draw_rounded_rectangle`、`draw_text_with_glow` をPillowと使えます。フォントは描画ループの外で読み込み、同じフォントを再利用します。描画は渡された `ImageDraw` を直接使い、画像のコピー・形式変換・保存は行いません。
+
+```python
+from PIL import ImageDraw
+from stream_helper_core.image_draw import (
+    draw_rounded_rectangle, draw_text_with_glow, load_font, truncate_text,
+)
+
+font = load_font(size=28, bold=True)  # 初期化時に一度だけ
+draw = ImageDraw.Draw(image)
+draw_rounded_rectangle(draw, (20, 20, 300, 90), fill=(0, 0, 0, 180))
+title = truncate_text(draw, "曲名", font, max_width=260)
+draw_text_with_glow(draw, (30, 35), title, font)
+```
+
+フォントの探索順はメイリオ・游ゴシック・MSゴシック、全候補が使えなければPillow標準フォントです。旧版同様、極端に狭い幅でも省略結果は `...` です。[移植元表記](src/stream_helper_core/_licenses/ImageDraw-NOTICE.txt)
+
+### 打鍵カウンタへの試験導入の比較
+
+同じPython・Pillow環境で、旧版の実装と、4関数だけを差し替えた一時候補を比較できます。打鍵カウンタの使い捨てチェックアウトを移植直前の `519a41a36289b23f05fbd18375ecddb09b99d6ea` に合わせ、そちらの開発用環境で元の依存を準備してください。候補はこのcoreチェックアウトの `image_draw.py` から比較用にだけ読み込むため、打鍵カウンタ側の依存固定・インストール内容・環境変数を変更する必要はありません。候補のcoreチェックアウトからPowerShellで実行します。
+
+```powershell
+& '..\infdc-baseline\.codex-venv\Scripts\python.exe' '.\benchmarks\compare_result_stats.py' --app '..\infdc-baseline'
+```
+
+OS・Python・Pillow、比較元と候補の出所、選んだフォント、24条件の画素一致、SP/DP別の描画のみ／PNG保存込みの中央値・p95を出力します。画素差かフォント差があれば失敗します。Windowsでは `--font` を指定せず実機フォントを使い、Linuxでフォントを揃える場合は `--font` でTTF/TTCを渡せます。PNGは一時ディレクトリだけに保存し、OCR・API・利用者データは使用しません。
 
 ## WebSocket
 
