@@ -2,3 +2,7 @@ The IPv4 discovery code in network_info.py was adapted from
 https://github.com/dj-kata/inf_daken_counter_obsw/blob/0d2b3bf6ebaeef2c331b44516f16b2944ae15b5d/src/network_info.py
 The source is distributed under the Apache License, Version 2.0. See Apache-2.0.txt.
 The viewer-specific URL helpers are omitted and the module documentation was changed.
+
+The asynchronous worker in IPv4Discovery was adapted from MobileScoreDiscovery:
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/52423a3b7b0162f33561bff9be551ae8cac0f543/src/network_info.py
+The worker lifecycle is shared; viewer settings and URL formatting stay in the app.
