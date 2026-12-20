@@ -1,0 +1,5 @@
+The HTTP response methods in http_response.py were adapted from
+https://github.com/dj-kata/inf_daken_counter_obsw/blob/52423a3b7b0162f33561bff9be551ae8cac0f543/src/mobile_http_server.py
+The source is distributed under the Apache License, Version 2.0. See Apache-2.0.txt.
+The methods were extracted, renamed, and given a per-file cache policy.
+Routing, network binding, and application-specific error handling are omitted.

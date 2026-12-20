@@ -5,6 +5,7 @@
 | モジュール | 追加依存 | 各アプリに残すもの |
 | --- | --- | --- |
 | `loopback_http` | なし | 公開ファイル、ポート、サーバーとURLの管理 |
+| `http_response` | なし | ルーティング、公開するファイルの選択、認証、LAN待ち受け |
 | `network_info` | なし | 使用するNICの選択・保存、URLの組み立て、公開範囲 |
 | `logging_utils` | なし | ファイル名・親ディレクトリ、書式、ログレベル、コンソールと伝播 |
 | `websocket` | `[websocket]` | JSONの形式、初回同期、受信メッセージの意味、待ち受け設定 |
@@ -34,6 +35,33 @@ python -m pip install '.[spout]'
 ```python
 from stream_helper_core.loopback_http import LoopbackHTTPServer, NoCacheStaticRequestHandler
 ```
+
+## HTTP応答ヘルパー
+
+`HTTPResponseHandler` は標準ライブラリの `BaseHTTPRequestHandler` を継承した応答専用のクラスです。サーバーの起動・停止、待ち受けアドレス、ルーティング、公開範囲・DBロックは各アプリで管理してください。既存の `LoopbackHTTPServer` は引き続きループバック専用です。
+
+```python
+from http import HTTPStatus
+from pathlib import Path
+
+from stream_helper_core.http_response import HTTPResponseHandler
+
+
+class Handler(HTTPResponseHandler):
+    def do_GET(self):
+        if self.path == "/":
+            self.send_file(Path("template") / "mobile_score_viewer.html")
+        elif self.path == "/api/status":
+            self.send_json({"ready": True})
+        else:
+            self.send_json_error(HTTPStatus.NOT_FOUND, "not found")
+```
+
+- JSONはUTF-8・`no-store`、ファイルは既定で `no-cache` です。別の方針が必要な場合だけ `send_file(path, cache_control=...)` で指定します。
+- リクエストのパスをそのまま `send_file` に渡さず、アプリが許可したパスを渡してください。欠損ファイル・ディレクトリはJSONの404です。バイト列を送る場合は `send_body` を使えます。
+- 切断済みクライアントへのエラー応答には `try_send_json_error` が使えます。接続の切断・中断・リセットだけを処理し、その他の例外は呼び出し側に返します。
+
+応答処理は[打鍵カウンタの実装](https://github.com/dj-kata/inf_daken_counter_obsw/blob/52423a3b7b0162f33561bff9be551ae8cac0f543/src/mobile_http_server.py)（Apache-2.0）から移植しました。[移植元表記](src/stream_helper_core/_licenses/HTTPResponse-NOTICE.txt)
 
 ## ローカルIPv4アドレス
 
