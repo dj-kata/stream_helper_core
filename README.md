@@ -41,6 +41,22 @@ from stream_helper_core.loopback_http import LoopbackHTTPServer, NoCacheStaticRe
 
 [打鍵カウンタの実装](https://github.com/dj-kata/inf_daken_counter_obsw/blob/0d2b3bf6ebaeef2c331b44516f16b2944ae15b5d/src/network_info.py)（Apache-2.0）からIPv4列挙処理を移植しています。
 
+### GUIから非同期で列挙する
+
+`IPv4Discovery` は同じスレッド（例: GUIスレッド）のタイマーからポーリングします。既定では有効時に検索開始から5秒間隔、同時実行は1件だけです。実行中は直近の結果を返し、検索失敗や検索済み候補なしでは空のタプルを返します。内容に変化がない間は同じ不変タプルを再利用するので、利用側はURLなどの再計算を省けます。
+
+```python
+from stream_helper_core.network_info import IPv4Discovery
+
+discovery = IPv4Discovery()
+# タイマーで呼び出す。設定変更があった回だけ refresh=True にする。
+interfaces = discovery.poll(enabled=viewer_enabled, refresh=viewer_settings_changed)
+# NICの選択・表示はアプリ側で行う。ウィンドウを閉じるとき:
+discovery.close()
+```
+
+無効化や `refresh=True` はキャッシュを消し、先に開始した列挙結果を破棄します。古い列挙と新しい列挙を重ねず、次のポーリングで再開します。`close()` はOSの同期列挙をキャンセルせず、完了も待ちません。ワーカーからGUIへのコールバックはありません。独自の列挙関数を渡す場合、ワーカーから安全に呼べる関数にしてください。既定の同期列挙APIはそのまま使えます。
+
 ## 音声出力と WAV
 
 `[audio]` をインストールすると、Qt の音声出力一覧と PCM WAV の処理を利用できます。
