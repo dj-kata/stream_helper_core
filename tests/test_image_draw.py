@@ -73,6 +73,19 @@ class PillowImageDrawTests(TestCase):
                 self.assertEqual(load.call_count, expected_attempts)
                 default.assert_called_once_with()
 
+    def test_font_load_propagates_interrupt_and_exit(self):
+        for exc in (KeyboardInterrupt, SystemExit):
+            with self.subTest(exc=exc.__name__):
+                with (
+                    patch.object(image_draw.os.path, "exists", return_value=True),
+                    patch.object(ImageFont, "truetype", side_effect=exc) as load,
+                    patch.object(ImageFont, "load_default") as default,
+                ):
+                    with self.assertRaises(exc):
+                        image_draw.load_font()
+                    load.assert_called_once()
+                    default.assert_not_called()
+
     def test_draw_round_rectangle_retains_exact_alpha_and_clips_corners(self):
         image = Image.new("RGBA", (44, 42))
         image_draw.draw_rounded_rectangle(ImageDraw.Draw(image), (4, 4, 36, 32), 8, (80, 12, 90, 101))

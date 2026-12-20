@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import argparse
 import ast
-from contextlib import chdir
+from contextlib import ExitStack, chdir, contextmanager
 from dataclasses import dataclass
 from itertools import product
 from importlib.util import module_from_spec, spec_from_file_location
+import logging
 from math import ceil
 from pathlib import Path
 import platform
@@ -18,8 +19,6 @@ from time import perf_counter_ns
 from types import ModuleType
 from unittest.mock import patch
 
-import PIL
-from PIL import Image, ImageFont
 
 BASELINE = "519a41a36289b23f05fbd18375ecddb09b99d6ea"
 WRITER = "src/result_stats_writer.py"
@@ -41,6 +40,8 @@ def writer_at(app, revision, name):
 def construct(cls, font_mode, font_path):
     if font_mode == "system":
         return cls()
+
+    from PIL import ImageFont
 
     def load(size=28, bold=False):
         return ImageFont.truetype(str(font_path), size) if font_path else ImageFont.load_default()
@@ -70,7 +71,8 @@ def summary(samples):
 
 
 def timed(draw, output, pairs, repeats):
-    stats = []
+    samples = [[], []]
+    slower = 0
     for trial in range(pairs):
         group = [[], []]
         for repeat in range(repeats):
@@ -81,13 +83,25 @@ def timed(draw, output, pairs, repeats):
                 if output:
                     image.save(output[side], format="PNG")
                 group[side].append((perf_counter_ns() - started) / 1e6)
-        stats.append(tuple(map(summary, group)))
-    before, after = tuple(tuple(map(median, zip(*series))) for series in zip(*stats))
-    slower = sum(new[0] > old[0] for old, new in stats)
-    return before, after, slower
+        slower += median(group[1]) > median(group[0])
+        for pooled, batch in zip(samples, group):
+            pooled.extend(batch)
+    return summary(samples[0]), summary(samples[1]), slower, len(samples[0])
+
+
+@contextmanager
+def comparison_workspace():
+    # App imports can open log files relative to this directory. Close them
+    # before removing it, including when a comparison exits on a mismatch.
+    with TemporaryDirectory(prefix="result-draw-") as temp, chdir(temp), ExitStack() as stack:
+        stack.callback(logging.shutdown)
+        yield temp
 
 
 def main():
+    import PIL
+    from PIL import Image
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", required=True, type=Path, help="Path to an isolated inf_daken_counter_obsw Git checkout")
     parser.add_argument("--base", default=BASELINE, help="Git revision before the migration")
@@ -115,8 +129,9 @@ def main():
     print(f"OS={platform.platform()} Python={platform.python_version()} Pillow={PIL.__version__}")
     print(f"baseline={revision}:{WRITER} candidate={image_draw.__file__}")
     print(f"pairs={args.pairs} repeats_per_side={args.repeats}; PNG save includes file close but not fsync")
+    print("median/p95 pool individual samples across groups; p95 uses nearest rank")
 
-    with TemporaryDirectory(prefix="result-draw-") as temp, chdir(temp):
+    with comparison_workspace() as temp:
         baseline = writer_at(app, revision, "_old_result_stats")
         candidate = writer_at(app, revision, "_new_result_stats")
         for name in HELPERS:
@@ -191,11 +206,11 @@ def main():
                     image = draw()
                     if save:
                         image.save(output[side], format="PNG")
-            old, new, slower = timed(drawers, output if save else None, args.pairs, args.repeats)
+            old, new, slower, count = timed(drawers, output if save else None, args.pairs, args.repeats)
             print(
                 f"{style.upper():2} {'draw+PNG' if save else 'draw':8} "
                 f"median/p95 ms {old[0]:.3f}/{old[1]:.3f} -> {new[0]:.3f}/{new[1]:.3f}; "
-                f"candidate median higher in {slower}/{args.pairs} groups"
+                f"n={count} per side; candidate median higher in {slower}/{args.pairs} groups"
             )
 
 

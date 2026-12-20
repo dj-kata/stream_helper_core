@@ -23,7 +23,7 @@ def load_font(size=28, bold=False):
         if os.path.exists(font_path):
             try:
                 return ImageFont.truetype(font_path, size)
-            except BaseException:  # Preserve legacy fallback on font loading failure.
+            except Exception:  # Try the next font, but let process interrupts propagate.
                 pass
 
     return ImageFont.load_default()

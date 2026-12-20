@@ -138,7 +138,7 @@ draw_text_with_glow(draw, (30, 35), title, font)
 & '..\infdc-baseline\.codex-venv\Scripts\python.exe' '.\benchmarks\compare_result_stats.py' --app '..\infdc-baseline'
 ```
 
-OS・Python・Pillow、比較元と候補の出所、選んだフォント、24条件の画素一致、SP/DP別の描画のみ／PNG保存込みの中央値・p95を出力します。画素差かフォント差があれば失敗します。Windowsでは `--font` を指定せず実機フォントを使い、Linuxでフォントを揃える場合は `--font` でTTF/TTCを渡せます。PNGは一時ディレクトリだけに保存し、OCR・API・利用者データは使用しません。
+OS・Python・Pillow、比較元と候補の出所、選んだフォント、24条件の画素一致、SP/DP別の描画のみ／PNG保存込みの中央値・p95を出力します。中央値とp95は版ごとに全組の個別サンプルをまとめて集計し（p95は昇順の95%順位を切り上げ）、版ごとのサンプル数と、組の中央値で候補が遅かった組数も表示します。画素差かフォント差があれば失敗します。Windowsでは `--font` を指定せず実機フォントを使い、Linuxでフォントを揃える場合は `--font` でTTF/TTCを渡せます。PNGは一時ディレクトリだけに保存し、OCR・API・利用者データは使用しません。
 
 ## WebSocket
 
