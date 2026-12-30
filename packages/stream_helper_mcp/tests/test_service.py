@@ -3,6 +3,7 @@ from dataclasses import replace
 from stream_helper_mcp.adapter import SyntheticAdapter, FIXTURES, Frame
 from stream_helper_mcp.service import Service, TOOL_NAMES
 from stream_helper_mcp.freshness import Sample
+from stream_helper_mcp.domain import SDVXScore
 
 class Clock:
     def __init__(self): self.wall=1_800_000_000_000; self.mono=1_000_000_000
@@ -46,7 +47,7 @@ def test_zero():
     ("sdvx-normal-play",8765432,4321,True,"score"),
     ("sdvx-ex-play",None,0,False,"ex_score"),
     ("sdvx-normal-invalid",None,4321,False,"score"),
-    ("sdvx-ex-invalid",8765432,None,True,"score"),
+    ("sdvx-ex-invalid",8765432,None,False,"score"),
     ("sdvx-invalid",None,None,False,"score"),
     ("sdvx-calibration-insufficient",None,None,False,"score"),
 ])
@@ -54,6 +55,115 @@ def test_sdvx_flags(fixture,normal,ex,valid,display):
     v=service(fixture).current_play("sdvx").data.scores
     assert (v.score,v.ex_score,v.valid,v.score_display)==(normal,ex,valid,display)
     assert v.score_valid==(normal is not None) and v.ex_score_valid==(ex is not None)
+
+@pytest.mark.parametrize("fixture,has_score",[
+    ("sdvx-normal-play",True),
+    ("sdvx-ex-play",True),
+    ("sdvx-normal-invalid",True),
+    ("sdvx-ex-invalid",True),
+    ("sdvx-invalid",False),
+    ("sdvx-calibration-insufficient",False),
+])
+def test_sdvx_observation_presence(fixture,has_score):
+    c=Clock(); a=SyntheticAdapter(fixture,c)
+    frame=a.observe("sdvx")
+    assert frame.observed_ms==(c.wall if has_score else None)
+    r=Service(a,c).current_play("sdvx")
+    d=r.data
+    assert r.status=="observed" and d.active and d.capture_ready
+    assert d.freshness==("valid" if has_score else "unavailable")
+    if has_score:
+        assert d.score_observed_at==r.observed_at and d.age_ms==0 and d.valid_for_ms==1000
+    else:
+        assert d.score_observed_at is d.age_ms is d.valid_for_ms is None
+        assert d.scores.score is d.scores.ex_score is None
+        assert not d.scores.score_valid and not d.scores.ex_score_valid and not d.scores.valid
+        assert "SCORE_NOT_VALID" in r.warnings
+        assert "CLOCK_INVALID" not in r.warnings and "LIVE_SCORE_EXPIRED" not in r.warnings
+
+def test_sdvx_expired_observation_is_not_unavailable():
+    r=service("sdvx-expired").current_play("sdvx")
+    d=r.data
+    assert d.freshness=="expired" and d.score_observed_at is not None
+    assert d.age_ms==1000 and d.valid_for_ms==0
+    assert d.scores.score is d.scores.ex_score is None
+    assert not d.scores.score_valid and not d.scores.ex_score_valid and not d.scores.valid
+    assert "LIVE_SCORE_EXPIRED" in r.warnings
+
+@pytest.mark.parametrize("score,ex,display",[(0,0,"score"),(0,None,"score"),(None,0,"ex_score")])
+def test_sdvx_zero_is_observed(score,ex,display):
+    # Zero is a legitimate recognized value, not a missing score.
+    c=Clock(); base=SyntheticAdapter("sdvx-normal-play",c).observe("sdvx")
+    scores=SDVXScore(score=score,score_valid=score is not None,
+                     ex_score=ex,ex_score_valid=ex is not None,
+                     valid=score is not None and ex is not None,score_display=display)
+    class Adapter:
+        def observe(self,game): return replace(base,scores=scores)
+    d=Service(Adapter(),c).current_play("sdvx").data
+    assert d.freshness=="valid" and d.score_observed_at is not None
+    assert (d.scores.score,d.scores.ex_score)==(score,ex)
+    assert d.scores.valid==((score is not None) and (ex is not None))
+
+def test_sdvx_service_normalizes_after_display_and_flags():
+    # Defensive boundary: raw frame may carry an obsolete aggregate flag or
+    # the previous normal value at a display mode transition. Do not expose
+    # them as current values. This is synthetic injection, not a claim about
+    # the real SDVX API producing these combinations.
+    c=Clock(); base=SyntheticAdapter("sdvx-normal-play",c).observe("sdvx")
+    class Adapter:
+        current=base
+        def observe(self,game): return self.current
+    a=Adapter(); s=Service(a,c)
+    assert s.current_play("sdvx").data.scores.valid
+    c.wall+=1; c.mono+=1_000_000
+    a.current=replace(base,observed_ms=c.wall,scores=base.scores.model_copy(update={"score_display":"ex_score"}))
+    d=s.current_play("sdvx").data
+    assert d.scores.score is None and not d.scores.score_valid and d.scores.ex_score==4321
+    assert not d.scores.valid
+    c.wall+=1; c.mono+=1_000_000
+    a.current=replace(base,observed_ms=c.wall,scores=base.scores.model_copy(update={"ex_score_valid":False}))
+    d=s.current_play("sdvx").data
+    assert d.scores.score==8765432 and d.scores.ex_score is None and not d.scores.valid
+    assert d.freshness=="valid"
+
+@pytest.mark.parametrize("route",["current_play","status","capabilities"])
+def test_sdvx_missing_observation_fences_old_value_and_recovers(route):
+    c=Clock(); good=SyntheticAdapter("sdvx-normal-play",c).observe("sdvx")
+    class Adapter:
+        current=good
+        def observe(self,game): return self.current
+    a=Adapter(); s=Service(a,c)
+    assert s.current_play("sdvx").data.scores.valid
+    c.wall+=1; c.mono+=1_000_000
+    unknown=SyntheticAdapter("sdvx-invalid",c).observe("sdvx")
+    a.current=unknown
+    if route=="current_play":
+        r=s.current_play("sdvx")
+        assert r.data.freshness=="unavailable"
+        assert r.data.score_observed_at is r.data.age_ms is r.data.valid_for_ms is None
+        assert "CLOCK_INVALID" not in r.warnings
+    else:
+        getattr(s,route)("sdvx")
+    a.current=good
+    stale=s.current_play("sdvx").data
+    assert stale.scores is None or (stale.scores.score is None and stale.scores.ex_score is None)
+    c.wall+=1; c.mono+=1_000_000
+    a.current=SyntheticAdapter("sdvx-normal-play",c).observe("sdvx")
+    r=s.current_play("sdvx")
+    assert r.data.scores.valid and r.data.freshness=="valid"
+    assert r.data.score_observed_at==r.observed_at
+
+def test_sdvx_missing_score_not_clock_error_but_future_observation_is():
+    c=Clock(); base=SyntheticAdapter("sdvx-normal-play",c).observe("sdvx")
+    class Adapter:
+        current=replace(base,observed_ms=c.wall+10)
+        def observe(self,game): return self.current
+    a=Adapter(); s=Service(a,c)
+    r=s.current_play("sdvx")
+    assert r.data.freshness=="timestamp_invalid" and "CLOCK_INVALID" in r.warnings
+    a.current=SyntheticAdapter("sdvx-invalid",c).observe("sdvx")
+    r=s.current_play("sdvx")
+    assert r.data.freshness=="unavailable" and "CLOCK_INVALID" not in r.warnings
 
 @pytest.mark.parametrize("game",["iidx","sdvx"])
 def test_expired_scores(game):

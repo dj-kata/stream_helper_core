@@ -52,7 +52,7 @@ def sdvx_score(*, mode="score", normal=True, ex=True, zero=False) -> SDVXScore:
     normal = normal and mode != "ex_score"
     return SDVXScore(score=8765432 if normal else None,score_valid=normal,
                      ex_score=(0 if zero else 4321) if ex else None,ex_score_valid=ex,
-                     valid=normal,score_display=mode)
+                     valid=normal and ex,score_display=mode)
 
 # All names are fixed enum-like CLI choices; no path, URL or external input.
 FIXTURES = (
@@ -123,6 +123,10 @@ class SyntheticAdapter:
         # repeated/expired observations are injected directly in deterministic tests.
         now: Sample = self.clock()
         at = now.wall_ms-(5000 if game=="iidx" else 1000) if variant=="expired" else now.wall_ms
+        # The real SDVX publisher has no live score observation time when
+        # neither score could be recognized. Zero is still a valid value.
+        if game=="sdvx" and not (scores.score_valid or scores.ex_score_valid):
+            at = None
         return replace(base,mode="play",active=True,play_ref="fixture-play-retry" if variant=="retry" else "fixture-play-current",
                        option="RANDOM" if game=="iidx" and variant=="dp-play" else None,
                        observed_ms=at,scores=scores)

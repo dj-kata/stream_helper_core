@@ -68,6 +68,37 @@ def test_protocol_all_tools(era,revision,tmp_path):
     asyncio.run(run())
 
 @pytest.mark.parametrize("era",["legacy","2026-07-28"])
+@pytest.mark.parametrize("fixture,normal,ex,freshness",[
+    ("sdvx-normal-play",8765432,4321,"valid"),
+    ("sdvx-ex-play",None,0,"valid"),
+    ("sdvx-normal-invalid",None,4321,"valid"),
+    ("sdvx-ex-invalid",8765432,None,"valid"),
+    ("sdvx-invalid",None,None,"unavailable"),
+    ("sdvx-calibration-insufficient",None,None,"unavailable"),
+    ("sdvx-expired",None,None,"expired"),
+])
+def test_sdvx_valid_and_observation_protocol(era,fixture,normal,ex,freshness):
+    async def run():
+        async with Client(params(fixture),mode=era,read_timeout_seconds=10) as c:
+            tool=next(t for t in (await c.list_tools()).tools if t.name=="get_current_play")
+            r=await verify(c,"get_current_play",{"game":"sdvx"},tool.output_schema)
+            d=r["data"]; scores=d["scores"]
+            assert d["capture_ready"] and d["active"] and r["status"]=="observed"
+            assert (scores["score"],scores["ex_score"])==(normal,ex)
+            assert scores["score_valid"]==(normal is not None)
+            assert scores["ex_score_valid"]==(ex is not None)
+            assert scores["valid"]==((normal is not None) and (ex is not None))
+            assert d["freshness"]==freshness
+            if freshness=="unavailable":
+                assert d["score_observed_at"] is d["age_ms"] is d["valid_for_ms"] is None
+                assert "SCORE_NOT_VALID" in r["warnings"] and "CLOCK_INVALID" not in r["warnings"]
+            elif freshness=="expired":
+                assert d["score_observed_at"] is not None and d["age_ms"]>=1000 and d["valid_for_ms"]==0
+            else:
+                assert d["score_observed_at"] is not None and d["age_ms"]<1000
+    asyncio.run(run())
+
+@pytest.mark.parametrize("era",["legacy","2026-07-28"])
 def test_adapter_failure_fixed(era):
     async def run():
         async with Client(params("adapter-error"),mode=era,read_timeout_seconds=10) as c:

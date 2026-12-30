@@ -1,5 +1,6 @@
 """Tool service maps synthetic observations into strict, public read views."""
 from datetime import datetime, timezone
+from dataclasses import replace
 from .adapter import Adapter, Frame
 from .domain import *
 from .freshness import FreshnessGuard, Observation, system_clock
@@ -11,6 +12,18 @@ def utc_ms(value: int) -> str:
     # Integer conversion avoids float rounding at TTL boundaries.
     seconds, millis = divmod(value,1000)
     return datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=millis*1000).isoformat(timespec="milliseconds").replace("+00:00","Z")
+
+def _normalize_sdvx(scores: SDVXScore) -> SDVXScore:
+    # SDVX's individual validity flags govern visibility; aggregate validity is
+    # the conjunction, never a reason to discard a usable individual value.
+    normal = scores.score_display=="score" and scores.score_valid and scores.score is not None
+    ex = scores.ex_score_valid and scores.ex_score is not None
+    return SDVXScore(score=scores.score if normal else None,score_valid=normal,
+                     ex_score=scores.ex_score if ex else None,ex_score_valid=ex,
+                     valid=normal and ex,score_display=scores.score_display)
+
+def _sdvx_missing(scores) -> bool:
+    return isinstance(scores,SDVXScore) and not (scores.score_valid or scores.ex_score_valid)
 
 class Service:
     def __init__(self, adapter: Adapter, clock=system_clock):
@@ -27,10 +40,16 @@ class Service:
         except Exception:
             self.guard.invalidate(game)
             raise
+        if game=="sdvx" and isinstance(frame.scores,SDVXScore):
+            frame=replace(frame,scores=_normalize_sdvx(frame.scores))
         context = (frame.session, frame.generation, frame.play_ref)
         if self._context.get(game) not in (None, context):
             self.guard.invalidate(game)
-        if not (frame.available and frame.capture_ready and frame.active and frame.mode=="play"):
+        if (not (frame.available and frame.capture_ready and frame.active and frame.mode=="play")
+                or (game=="sdvx" and _sdvx_missing(frame.scores))):
+            # A no-score SDVX frame is an ineligible live-score observation,
+            # even if found by status/capabilities rather than current_play.
+            # Preserve the original timestamp for the obsolete-evidence fence.
             self.guard.reject_ineligible(Observation((game,frame.session,frame.generation,frame.play_ref or ""),frame.observed_ms))
         self._context[game] = context
         return frame
@@ -91,7 +110,9 @@ class Service:
         f=self._frame(game)
         eligible=f.available and f.capture_ready and f.active and f.mode=="play" and bool(f.play_ref)
         obs=Observation((game,f.session,f.generation,f.play_ref or ""),f.observed_ms)
-        fresh=self.guard.receive(obs,eligible=eligible)
+        score_available=not (game=="sdvx" and _sdvx_missing(f.scores))
+        score_eligible=eligible and score_available
+        fresh=self.guard.receive(obs,eligible=score_eligible)
         scores=None
         warnings=[]
         generation_sample=self.clock()
@@ -102,8 +123,15 @@ class Service:
             # Immediately before constructing the actual view, recheck the original
             # observation, not arrival time; no await or external work follows.
             if fresh.state=="valid":
-                fresh=self.guard.evaluate(obs,eligible=eligible,sample=generation_sample)
-            if fresh.state!="valid":
+                fresh=self.guard.evaluate(obs,eligible=score_eligible,sample=generation_sample)
+            if not score_available:
+                # The screen can be present and active while all live-score
+                # recognition fails. This is neither a timestamp error nor a
+                # previously valid observation that has expired.
+                warnings.append("SCORE_NOT_VALID")
+                if scores.score_display=="ex_score":
+                    warnings.append("NORMAL_SCORE_NOT_DISPLAYED")
+            elif fresh.state!="valid":
                 warnings.append("LIVE_SCORE_EXPIRED" if fresh.state=="expired" else "CLOCK_INVALID")
                 if fresh.state=="expired":
                     scores=(IIDXScore(ex_score=None,bp=None,valid=False,judge=None) if game=="iidx" else
@@ -113,14 +141,7 @@ class Service:
                     scores=None
             elif isinstance(scores,SDVXScore):
                 if scores.score_display=="ex_score":
-                    scores=scores.model_copy(update={"score":None,"score_valid":False,"valid":False})
                     warnings.append("NORMAL_SCORE_NOT_DISPLAYED")
-                if not scores.score_valid:
-                    scores=scores.model_copy(update={"score":None})
-                if not scores.ex_score_valid:
-                    scores=scores.model_copy(update={"ex_score":None})
-                if not scores.score_valid and not scores.ex_score_valid:
-                    warnings.append("SCORE_NOT_VALID")
             elif not scores.valid:
                 scores=IIDXScore(ex_score=None,bp=None,valid=False,judge=None)
                 warnings.append("SCORE_NOT_VALID")
