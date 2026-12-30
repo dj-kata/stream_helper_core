@@ -39,7 +39,8 @@ class FreshnessGuard:
         self.clock = clock
         self._last: dict[str, tuple[Observation, Sample, int, bool]] = {}
         self._watermark: dict[str, int] = {}
-        self._rejected: dict[str, set[Observation]] = {}
+        self._rejected: dict[str, set[int]] = {}
+        self._last_clock: dict[str, Sample] = {}
         self._saturated: set[str] = set()
 
     @staticmethod
@@ -63,7 +64,18 @@ class FreshnessGuard:
         if len(rejected) >= MAX_REJECTED:
             self._saturated.add(game)
         else:
-            rejected.add(obs)
+            rejected.add(obs.observed_ms)
+
+    def _sample_continuous(self, game: str, now: Sample) -> bool:
+        if not self.valid_sample(now):
+            return False
+        previous = self._last_clock.get(game)
+        self._last_clock[game] = now
+        return previous is None or self._continuous(previous, now)
+
+    def reject_ineligible(self, obs: Observation) -> None:
+        self.invalidate(obs.context[0])
+        self._reject_observation(obs)
 
     def receive(self, obs: Observation, *, eligible: bool = True) -> Fresh:
         game = obs.context[0]
@@ -71,14 +83,14 @@ class FreshnessGuard:
         now = self.clock()
         old = self._last.get(game)
         timestamp = obs.observed_ms
+        continuous = self._sample_continuous(game, now)
         if not eligible:
-            self.invalidate(game)
-            self._reject_observation(obs)
+            self.reject_ineligible(obs)
             return Fresh("unavailable")
-        if game in self._saturated or (type(timestamp) is int and obs in self._rejected.get(game, ())):
+        if game in self._saturated or (type(timestamp) is int and timestamp in self._rejected.get(game, ())):
             self.invalidate(game)
             return Fresh("timestamp_invalid")
-        if (not self.valid_sample(now) or type(timestamp) is not int
+        if (not continuous or type(timestamp) is not int
                 or not 0 <= timestamp <= MAX_TIMESTAMP_MS or timestamp > now.wall_ms):
             self.invalidate(game)
             self._reject_observation(obs)
@@ -115,13 +127,13 @@ class FreshnessGuard:
         game = obs.context[0]
         old = self._last.get(game)
         if not eligible:
-            self.invalidate(game)
+            self.reject_ineligible(obs)
             return Fresh("unavailable")
         if old is None or obs != old[0]:
             return Fresh("unavailable")
         _, start, deadline, blocked = old
         now = self.clock() if sample is None else sample
-        if not self._continuous(start, now):
+        if not self._sample_continuous(game, now) or not self._continuous(start, now):
             self.invalidate(game)
             return Fresh("timestamp_invalid")
         assert obs.observed_ms is not None

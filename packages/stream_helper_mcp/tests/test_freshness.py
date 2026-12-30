@@ -113,3 +113,17 @@ def test_reject_capacity_safe_stop(monkeypatch):
         c.advance(1)
         assert g.receive(obs("sdvx",c.wall+100)).state=="timestamp_invalid"
     assert g.receive(obs("sdvx",c.wall)).state=="timestamp_invalid"
+
+def test_small_wall_rollback_between_two_evaluations():
+    c=Clock(); g=FreshnessGuard(c); o=obs("sdvx",c.wall)
+    assert g.receive(o).state=="valid"
+    c.advance(100); assert g.evaluate(o).state=="valid"
+    c.wall-=1; c.mono+=1_000_000
+    assert g.evaluate(o).state=="timestamp_invalid"
+
+def test_small_mono_rollback_between_two_evaluations():
+    c=Clock(); g=FreshnessGuard(c); o=obs("sdvx",c.wall)
+    assert g.receive(o).state=="valid"
+    c.advance(100); assert g.evaluate(o).state=="valid"
+    c.wall+=1; c.mono-=1_000_000
+    assert g.evaluate(o).state=="timestamp_invalid"

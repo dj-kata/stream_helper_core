@@ -89,7 +89,7 @@ get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/B
 | {iidx,sdvx}-session-change / -generation-change | 旧結果の相関不能、unavailable |
 | adapter-error / iidx-adapter-error / sdvx-adapter-error | 固定 ADAPTER_FAILURE・all片側異常時partial |
 
-R2: SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。wall clock後退、mono異常、無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermark、無効観測の有限拒否集合（最大2048/game）を保持。futureの不正日時はwatermarkを汚染せず同一観測の復活は禁止、拒否集合飽和時は停止。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。R1 redirect/実WSは未実装（M1b）。
+R2: SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。初回と直前のwall/mono標本を両方比較し、微小な巻戻りも無効化。無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermark、無効観測時刻の有限拒否集合（最大2048/game）を保持。futureの不正日時はwatermarkを汚染せず同一観測の復活は禁止、拒否集合飽和時は停止。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。R1 redirect/実WSは未実装（M1b）。
 
 stdio入力は1メッセージ64KiB、最大深度32、2048メッセージで安全終了（再起動必要）。重複JSON key、無効Unicode、非有限値、過大入力は固定診断で終了。stdoutは SDK protocol 専用。未認可command/URL/path/tool経路なし。stdio peerを OS が信頼して起動することが前提。
 

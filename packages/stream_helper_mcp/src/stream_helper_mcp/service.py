@@ -28,9 +28,10 @@ class Service:
             self.guard.invalidate(game)
             raise
         context = (frame.session, frame.generation, frame.play_ref)
-        if (self._context.get(game) not in (None, context)
-                or not (frame.available and frame.capture_ready and frame.active and frame.mode=="play")):
+        if self._context.get(game) not in (None, context):
             self.guard.invalidate(game)
+        if not (frame.available and frame.capture_ready and frame.active and frame.mode=="play"):
+            self.guard.reject_ineligible(Observation((game,frame.session,frame.generation,frame.play_ref or ""),frame.observed_ms))
         self._context[game] = context
         return frame
 

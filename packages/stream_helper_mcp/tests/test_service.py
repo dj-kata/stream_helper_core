@@ -175,3 +175,14 @@ def test_result_chart_correlation_requires_positive_identity(chart_id):
         def observe(self,game): return replace(frame,result_chart_id=chart_id)
     d=Service(Adapter(),c).current_result("sdvx").data
     assert d.result_status=="unavailable" and d.chart_changed is None and d.metrics is None
+
+def test_initial_status_ineligible_observation_cannot_reappear_as_play():
+    c=Clock(); base=SyntheticAdapter("sdvx-ex-play",c).observe("sdvx")
+    class Adapter:
+        current=replace(base,mode="select",active=False,play_ref=None)
+        def observe(self,game): return self.current
+    adapter=Adapter(); s=Service(adapter,c)
+    s.status("sdvx")
+    adapter.current=base
+    d=s.current_play("sdvx").data
+    assert d.scores is None
