@@ -19,8 +19,8 @@ jobs:
     env:
       PYTHONUTF8: '1'
       UV_PYTHON_DOWNLOADS: never
-      UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/mcp-dev-env
-      UV_CACHE_DIR: ${{ runner.temp }}/mcp-uv-cache
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.ci-mcp-dev-env
+      UV_CACHE_DIR: ${{ github.workspace }}/.ci-mcp-uv-cache
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
