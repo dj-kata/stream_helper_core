@@ -68,6 +68,8 @@ def test_sdvx_observation_presence(fixture,has_score):
     c=Clock(); a=SyntheticAdapter(fixture,c)
     frame=a.observe("sdvx")
     assert frame.observed_ms==(c.wall if has_score else None)
+    # Check the raw synthetic adapter contract independently of normalization.
+    assert frame.scores.valid==(frame.scores.score_valid and frame.scores.ex_score_valid)
     r=Service(a,c).current_play("sdvx")
     d=r.data
     assert r.status=="observed" and d.active and d.capture_ready
