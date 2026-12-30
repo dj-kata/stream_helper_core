@@ -85,3 +85,31 @@ def test_reversed_observation_after_newer():
     c=Clock(); g=FreshnessGuard(c); old=obs("sdvx",c.wall)
     g.receive(old); c.advance(2); g.receive(obs("sdvx",c.wall))
     assert g.receive(old).state=="timestamp_invalid"
+
+def test_initial_future_observation_does_not_revive_and_does_not_poison_watermark():
+    c=Clock(); g=FreshnessGuard(c)
+    future=obs("sdvx",c.wall+100)
+    assert g.receive(future).state=="timestamp_invalid"
+    c.advance(1)
+    assert g.receive(obs("sdvx",c.wall)).state=="valid"
+    c.advance(99)
+    assert g.receive(future).state=="timestamp_invalid"
+    c.advance(1)
+    assert g.receive(obs("sdvx",c.wall)).state=="valid"
+
+@pytest.mark.parametrize("game",["iidx","sdvx"])
+def test_initial_ineligible_same_observation_sticky(game):
+    c=Clock(); g=FreshnessGuard(c); o=obs(game,c.wall)
+    assert g.receive(o,eligible=False).state=="unavailable"
+    c.advance(1)
+    assert g.receive(o).state!="valid"
+    assert g.receive(obs(game,c.wall)).state=="valid"
+
+def test_reject_capacity_safe_stop(monkeypatch):
+    import stream_helper_mcp.freshness as mod
+    monkeypatch.setattr(mod,"MAX_REJECTED",2)
+    c=Clock(); g=FreshnessGuard(c)
+    for _ in range(3):
+        c.advance(1)
+        assert g.receive(obs("sdvx",c.wall+100)).state=="timestamp_invalid"
+    assert g.receive(obs("sdvx",c.wall)).state=="timestamp_invalid"

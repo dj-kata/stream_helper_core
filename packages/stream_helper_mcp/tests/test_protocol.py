@@ -74,6 +74,14 @@ def test_adapter_failure_fixed(era):
             for name in NAMES:
                 r=await c.call_tool(name,{"game":"iidx"})
                 assert r.is_error and r.content[0].text=="ADAPTER_FAILURE"
+            for name in ("get_status","get_capabilities"):
+                r=await c.call_tool(name,{"game":"all"})
+                assert r.is_error and r.content[0].text=="ADAPTER_FAILURE"
+        async with Client(params("sdvx-adapter-error"),mode=era,read_timeout_seconds=10) as c:
+            for name in ("get_status","get_capabilities"):
+                r=await c.call_tool(name,{"game":"all"})
+                assert not r.is_error and r.structured_content["status"]=="partial"
+                assert r.structured_content["data"]["games"][1]["data"]["reason"]=="ADAPTER_FAILURE"
     asyncio.run(run())
 
 def raw(frame):

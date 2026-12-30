@@ -60,7 +60,7 @@ try {
 | --- | --- | --- |
 | get_status | iidx/sdvx/all | 合成利用可否・画面・capture |
 | get_capabilities | iidx/sdvx/all | 実装済みと合成利用可否・未実装 |
-| get_current_play | iidx/sdvx | 選曲と active play |
+| get_current_play | iidx/sdvx | 選曲 selected_chart と active play music を別欄 |
 | get_current_result | iidx/sdvx | 現在画面と相関した結果のみ |
 
 例 get_current_play({"game":"sdvx"})、fixture=sdvx-ex-play の data.scores:
@@ -69,7 +69,7 @@ try {
 {"score":null,"score_valid":false,"ex_score":0,"ex_score_valid":true,"valid":false,"score_display":"ex_score"}
 ```
 
-get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/BP18/hard と previous EX3200/BP22/clear、previous_definition=saved_before_current_registration。target_result_ref は常に null。非原子的観測の合成モデルで実画面の原子的保証なし。
+get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/BP18/hard と previous EX3200/BP22/clear、previous_definition=saved_before_current_registration。target_result_ref は常に null。非原子的観測の合成モデル。play/session/generation/chart の肯定証拠が一致した時だけ confirmed、chart_changed=false。実画面の原子的保証なし。
 
 ## 合成期待値
 
@@ -77,7 +77,7 @@ get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/B
 |---|---|
 | initial / both-unavailable / iidx-only / sdvx-only / both-play | 初期capture=false、両不可、片側partial、両active |
 | iidx-select / iidx-option / sdvx-select / sdvx-decide | 選曲等のみ、旧play scoreなし |
-| iidx-sp-play / iidx-dp-play | SP/DP、EX2165/BP11、PG1020/GR125、DP RANDOM |
+| iidx-sp-play / iidx-dp-play / iidx-hyper-play | SP/DP、ANOTHER/HYPER、EX2165/BP11、PG1020/GR125、DP RANDOM |
 | iidx-zero / iidx-invalid / iidx-expired | 0とnullを区別、期限切れ旧値なし |
 | sdvx-normal-play / sdvx-ex-play | 通常8765432・EX4321／通常null・EX0 |
 | sdvx-normal-invalid / sdvx-ex-invalid / sdvx-invalid / sdvx-calibration-insufficient | 独立validフラグ・欠損 |
@@ -87,9 +87,9 @@ get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/B
 | {iidx,sdvx}-pending / -delayed | pending／別プレー遅延unavailable |
 | {iidx,sdvx}-retry / -ended / -capture-lost | 新play_ref、画面離脱、capture断 |
 | {iidx,sdvx}-session-change / -generation-change | 旧結果の相関不能、unavailable |
-| adapter-error | 固定 ADAPTER_FAILURE |
+| adapter-error / iidx-adapter-error / sdvx-adapter-error | 固定 ADAPTER_FAILURE・all片側異常時partial |
 
-R2: SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。wall clock後退、mono異常、無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermarkだけ保持。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。R1 redirect/実WSは未実装（M1b）。
+R2: SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。wall clock後退、mono異常、無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermark、無効観測の有限拒否集合（最大2048/game）を保持。futureの不正日時はwatermarkを汚染せず同一観測の復活は禁止、拒否集合飽和時は停止。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。R1 redirect/実WSは未実装（M1b）。
 
 stdio入力は1メッセージ64KiB、最大深度32、2048メッセージで安全終了（再起動必要）。重複JSON key、無効Unicode、非有限値、過大入力は固定診断で終了。stdoutは SDK protocol 専用。未認可command/URL/path/tool経路なし。stdio peerを OS が信頼して起動することが前提。
 

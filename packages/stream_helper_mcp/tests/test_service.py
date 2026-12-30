@@ -12,7 +12,7 @@ def service(fixture):
     c=Clock()
     return Service(SyntheticAdapter(fixture,c),c)
 
-@pytest.mark.parametrize("fixture",[x for x in FIXTURES if x!="adapter-error"])
+@pytest.mark.parametrize("fixture",[x for x in FIXTURES if not x.endswith("adapter-error")])
 def test_each_fixture_all_tools(fixture):
     s=service(fixture)
     for game in ("iidx","sdvx"):
@@ -34,7 +34,7 @@ def test_all_status_and_capabilities(fixture,expected):
 @pytest.mark.parametrize("fixture,style",[("iidx-sp-play","SP"),("iidx-dp-play","DP")])
 def test_iidx_style(fixture,style):
     d=service(fixture).current_play("iidx").data
-    assert d.selected_chart.style==style and d.scores.ex_score==2165 and d.scores.bp==11
+    assert d.music.style==style and d.selected_chart is None and d.scores.ex_score==2165 and d.scores.bp==11
     assert d.scores.judge.pgreat==1020 and d.scores.judge.great==125
     assert d.option==("RANDOM" if style=="DP" else None)
 
@@ -82,11 +82,11 @@ def test_result_null_previous():
 @pytest.mark.parametrize("game,variant",[("iidx","select"),("iidx","option"),("sdvx","select"),("sdvx","decide")])
 def test_select_no_scores(game,variant):
     d=service(f"{game}-{variant}").current_play(game).data
-    assert d.scores is None and d.play_ref is None and not d.active and d.selected_chart
+    assert d.scores is None and d.play_ref is None and not d.active and d.selected_chart and d.music is None
 
 def test_sdvx_unknown_chart():
     d=service("sdvx-unknown-chart").current_play("sdvx").data
-    assert d.selected_chart.title is None and d.selected_chart.difficulty is None
+    assert d.music.title is None and d.music.difficulty is None and d.selected_chart is None
 
 def test_nonnull_result_correlation_required():
     c=Clock()
@@ -144,3 +144,34 @@ def test_response_generation_uses_one_final_sample():
     r=s.current_play("sdvx")
     assert r.data.age_ms==1000 and r.data.freshness=="expired"
     assert r.data.scores.ex_score is None
+
+@pytest.mark.parametrize("name",["status","capabilities"])
+def test_all_partial_adapter_exception(name):
+    c=Clock()
+    class Adapter:
+        def observe(self,game):
+            if game=="sdvx": raise ValueError("synthetic")
+            return Frame(game)
+    r=getattr(Service(Adapter(),c),name)("all")
+    assert r.status=="partial"
+    assert r.data.games[0].status=="observed"
+    assert r.data.games[1].data.reason=="ADAPTER_FAILURE"
+
+@pytest.mark.parametrize("name",["status","capabilities"])
+def test_both_adapter_failures_propagate(name):
+    c=Clock(); s=Service(SyntheticAdapter("adapter-error",c),c)
+    with pytest.raises(ValueError,match="ADAPTER_FAILURE"):
+        getattr(s,name)("all")
+
+
+def test_iidx_hyper_distinct_difficulty():
+    r=service("iidx-hyper-play").current_play("iidx").data
+    assert r.music.difficulty=="HYPER" and r.music.level==10 and r.music.chart_id=="fixture-iidx-hyper"
+
+@pytest.mark.parametrize("chart_id",[None,"another-chart"])
+def test_result_chart_correlation_requires_positive_identity(chart_id):
+    c=Clock(); frame=SyntheticAdapter("sdvx-result",c).observe("sdvx")
+    class Adapter:
+        def observe(self,game): return replace(frame,result_chart_id=chart_id)
+    d=Service(Adapter(),c).current_result("sdvx").data
+    assert d.result_status=="unavailable" and d.chart_changed is None and d.metrics is None

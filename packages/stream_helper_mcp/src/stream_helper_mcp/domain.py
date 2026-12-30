@@ -61,14 +61,14 @@ class SDVXResult(Strict):
 
 class StatusData(Strict):
     synthetic_available: bool
-    reason: Literal["SYNTHETIC_GAME_UNAVAILABLE"] | None
+    reason: Literal["SYNTHETIC_GAME_UNAVAILABLE", "ADAPTER_FAILURE"] | None
     real_connection: Literal["not_attempted"] = "not_attempted"
     mode: Mode
     capture_ready: bool
 
 class CapabilityData(Strict):
     synthetic_available: bool
-    reason: Literal["SYNTHETIC_GAME_UNAVAILABLE"] | None
+    reason: Literal["SYNTHETIC_GAME_UNAVAILABLE", "ADAPTER_FAILURE"] | None
     real_connection: Literal["not_attempted"] = "not_attempted"
     implemented: list[Literal["get_status", "get_capabilities", "get_current_play", "get_current_result"]]
     available: list[Literal["get_status", "get_capabilities", "get_current_play", "get_current_result"]]
@@ -79,6 +79,7 @@ class PlayData(Strict):
     mode: Mode
     capture_ready: bool
     selected_chart: Chart | None
+    music: Chart | None
     play_ref: Short | None
     active: bool
     option: Short | None
@@ -106,7 +107,7 @@ class Error(Strict):
     code: Literal["INVALID_INPUT", "ADAPTER_FAILURE", "UNKNOWN_TOOL"]
 
 Warnings = list[Literal["SYNTHETIC_ONLY", "GAME_UNAVAILABLE", "NORMAL_SCORE_NOT_DISPLAYED", "SCORE_NOT_VALID",
-                        "LIVE_SCORE_EXPIRED", "CLOCK_INVALID", "NO_HISTORY_FALLBACK", "NON_ATOMIC_LIVE"]]
+                        "LIVE_SCORE_EXPIRED", "CLOCK_INVALID", "ADAPTER_FAILURE", "NO_HISTORY_FALLBACK", "NON_ATOMIC_LIVE"]]
 Status = Literal["observed", "partial", "pending", "inactive", "unavailable", "error"]
 
 class StatusRow(Strict):

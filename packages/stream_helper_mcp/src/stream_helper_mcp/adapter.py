@@ -23,9 +23,11 @@ class Frame:
     evidence_play_ref: str | None = None
     evidence_session: str | None = None
     evidence_generation: str | None = None
+    evidence_chart_id: str | None = None
     result_play_ref: str | None = None
     result_session: str | None = None
     result_generation: str | None = None
+    result_chart_id: str | None = None
     result_state: str = "inactive"
     result: IIDXResult | SDVXResult | None = None
     previous: IIDXResult | SDVXResult | None = None
@@ -55,7 +57,7 @@ def sdvx_score(*, mode="score", normal=True, ex=True, zero=False) -> SDVXScore:
 # All names are fixed enum-like CLI choices; no path, URL or external input.
 FIXTURES = (
     "initial", "both-unavailable", "iidx-only", "sdvx-only", "both-play",
-    "iidx-select", "iidx-option", "iidx-sp-play", "iidx-dp-play", "iidx-zero",
+    "iidx-select", "iidx-option", "iidx-sp-play", "iidx-dp-play", "iidx-hyper-play", "iidx-zero",
     "iidx-invalid", "iidx-expired", "iidx-result", "iidx-result-null",
     "iidx-result-no-update", "iidx-pending", "iidx-delayed", "iidx-retry",
     "iidx-ended", "iidx-capture-lost", "iidx-session-change", "iidx-generation-change",
@@ -63,7 +65,7 @@ FIXTURES = (
     "sdvx-normal-invalid", "sdvx-ex-invalid", "sdvx-invalid", "sdvx-expired",
     "sdvx-unknown-chart", "sdvx-calibration-insufficient", "sdvx-result",
     "sdvx-pending", "sdvx-delayed", "sdvx-retry", "sdvx-ended", "sdvx-capture-lost",
-    "sdvx-session-change", "sdvx-generation-change", "adapter-error",
+    "sdvx-session-change", "sdvx-generation-change", "adapter-error", "iidx-adapter-error", "sdvx-adapter-error",
 )
 
 class SyntheticAdapter:
@@ -75,7 +77,7 @@ class SyntheticAdapter:
 
     def observe(self, game: Game) -> Frame:
         scenario = self.fixture
-        if scenario == "adapter-error":
+        if scenario in ("adapter-error",f"{game}-adapter-error"):
             raise ValueError("SYNTHETIC_ADAPTER_FAILURE")
         if scenario == "both-unavailable" or (scenario == "iidx-only" and game=="sdvx") or (scenario=="sdvx-only" and game=="iidx"):
             return Frame(game, available=False,mode="unknown")
@@ -86,6 +88,8 @@ class SyntheticAdapter:
         variant = scenario[len(game)+1:]
         dp = variant in ("dp-play", "result", "result-null", "result-no-update")
         base = Frame(game,mode="select",capture_ready=True,chart=chart(game,dp,variant=="unknown-chart"))
+        if game=="iidx" and variant=="hyper-play":
+            base=replace(base,chart=base.chart.model_copy(update={"difficulty":"HYPER","level":10,"chart_id":"fixture-iidx-hyper"}))
         if variant in ("select","option","decide","ended"):
             return replace(base,mode=variant if variant!="ended" else "select")
         if variant == "capture-lost":
@@ -101,10 +105,11 @@ class SyntheticAdapter:
                 p=IIDXResult(ex_score=3320,bp=15,lamp="hard")
             return replace(base,mode="result",play_ref=None,active=False,
                            evidence_play_ref="fixture-play-current",evidence_session=base.session,
-                           evidence_generation=base.generation,
+                           evidence_generation=base.generation,evidence_chart_id=base.chart.chart_id,
                            result_play_ref="fixture-play-older" if variant=="delayed" else "fixture-play-current",
                            result_session="old-session" if variant=="session-change" else base.session,
                            result_generation="old-generation" if variant=="generation-change" else base.generation,
+                           result_chart_id=base.chart.chart_id,
                            result_state="pending" if variant=="pending" else "confirmed", result=r, previous=p)
         # During play no historic result is surfaced. Retry explicitly identifies new play.
         if game=="iidx":

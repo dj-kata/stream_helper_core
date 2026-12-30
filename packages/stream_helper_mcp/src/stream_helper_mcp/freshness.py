@@ -7,6 +7,7 @@ TTL_MS = {"iidx": 5000, "sdvx": 1000}
 # Tolerance only detects clock discontinuity; it never contributes to TTL.
 CLOCK_TOLERANCE_MS = 20
 MAX_TIMESTAMP_MS = 253402300799999
+MAX_REJECTED = 2048
 
 @dataclass(frozen=True)
 class Sample:
@@ -38,6 +39,8 @@ class FreshnessGuard:
         self.clock = clock
         self._last: dict[str, tuple[Observation, Sample, int, bool]] = {}
         self._watermark: dict[str, int] = {}
+        self._rejected: dict[str, set[Observation]] = {}
+        self._saturated: set[str] = set()
 
     @staticmethod
     def valid_sample(s: Sample) -> bool:
@@ -50,6 +53,18 @@ class FreshnessGuard:
             o, s, deadline, _ = self._last[game]
             self._last[game] = (o, s, deadline, True)
 
+    def _reject_observation(self, obs: Observation) -> None:
+        # An unauthentic future timestamp must not advance the watermark,
+        # nor become valid later just because the wall clock catches up.
+        if type(obs.observed_ms) is not int:
+            return
+        game = obs.context[0]
+        rejected = self._rejected.setdefault(game, set())
+        if len(rejected) >= MAX_REJECTED:
+            self._saturated.add(game)
+        else:
+            rejected.add(obs)
+
     def receive(self, obs: Observation, *, eligible: bool = True) -> Fresh:
         game = obs.context[0]
         ttl = TTL_MS[game]
@@ -58,10 +73,15 @@ class FreshnessGuard:
         timestamp = obs.observed_ms
         if not eligible:
             self.invalidate(game)
+            self._reject_observation(obs)
             return Fresh("unavailable")
+        if game in self._saturated or (type(timestamp) is int and obs in self._rejected.get(game, ())):
+            self.invalidate(game)
+            return Fresh("timestamp_invalid")
         if (not self.valid_sample(now) or type(timestamp) is not int
                 or not 0 <= timestamp <= MAX_TIMESTAMP_MS or timestamp > now.wall_ms):
             self.invalidate(game)
+            self._reject_observation(obs)
             return Fresh("timestamp_invalid")
         if old and old[0] == obs:
             # Repeated snapshot/heartbeat cannot re-anchor the deadline.

@@ -42,26 +42,48 @@ class Service:
     def status(self, game):
         games=("iidx","sdvx") if game=="all" else (game,)
         rows=[]
+        failures=0
         for target in games:
-            f=self._frame(target)
+            try:
+                f=self._frame(target)
+                reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE"
+            except Exception:
+                if game!="all":
+                    raise
+                failures+=1
+                f=Frame(target,available=False,mode="unknown")
+                reason="ADAPTER_FAILURE"
             rows.append(StatusRow(game=target,status="observed" if f.available else "unavailable",
-                                  data=StatusData(synthetic_available=f.available,reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE",mode=f.mode,capture_ready=f.capture_ready)))
+                                  data=StatusData(synthetic_available=f.available,reason=reason,mode=f.mode,capture_ready=f.capture_ready)))
+        if failures==len(rows):
+            raise ValueError("ADAPTER_FAILURE")
         count=sum(r.status=="observed" for r in rows)
         status="observed" if count==len(rows) else "partial" if count else "unavailable"
-        return StatusOutput(**self._common(game,status,["GAME_UNAVAILABLE"] if count!=len(rows) else [],
+        return StatusOutput(**self._common(game,status,(["GAME_UNAVAILABLE"] if count!=len(rows) else [])+(["ADAPTER_FAILURE"] if failures else []),
                                            data=AllStatus(games=rows) if game=="all" else rows[0].data))
 
     def capabilities(self,game):
         games=("iidx","sdvx") if game=="all" else (game,)
         rows=[]
+        failures=0
         for target in games:
-            f=self._frame(target)
+            try:
+                f=self._frame(target)
+                reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE"
+            except Exception:
+                if game!="all":
+                    raise
+                failures+=1
+                f=Frame(target,available=False,mode="unknown")
+                reason="ADAPTER_FAILURE"
             rows.append(CapabilityRow(game=target,status="observed" if f.available else "unavailable",
-                                      data=CapabilityData(synthetic_available=f.available,reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE",implemented=list(TOOL_NAMES),
+                                      data=CapabilityData(synthetic_available=f.available,reason=reason,implemented=list(TOOL_NAMES),
                                                           available=list(TOOL_NAMES) if f.available else [],unsupported=UNSUPPORTED)))
+        if failures==len(rows):
+            raise ValueError("ADAPTER_FAILURE")
         count=sum(r.status=="observed" for r in rows)
         status="observed" if count==len(rows) else "partial" if count else "unavailable"
-        return CapabilityOutput(**self._common(game,status,["GAME_UNAVAILABLE"] if count!=len(rows) else [],
+        return CapabilityOutput(**self._common(game,status,(["GAME_UNAVAILABLE"] if count!=len(rows) else [])+(["ADAPTER_FAILURE"] if failures else []),
                                                data=AllCapabilities(games=rows) if game=="all" else rows[0].data))
 
     def current_play(self,game):
@@ -104,7 +126,8 @@ class Service:
         if not f.available:
             warnings.append("GAME_UNAVAILABLE")
         at=utc_ms(f.observed_ms) if eligible and fresh.state in ("valid","expired") and f.observed_ms is not None else None
-        data=PlayData(mode=f.mode,capture_ready=f.capture_ready,selected_chart=f.chart if f.available and f.capture_ready else None,
+        data=PlayData(mode=f.mode,capture_ready=f.capture_ready,selected_chart=f.chart if f.available and f.capture_ready and f.mode in ("select","option","decide") else None,
+                      music=f.chart if eligible else None,
                       play_ref=f.play_ref if eligible else None,active=bool(eligible),option=f.option if eligible else None,
                       scores=scores,score_observed_at=at,age_ms=fresh.age_ms,valid_for_ms=fresh.valid_for_ms,freshness=fresh.state)
         status="observed" if f.available and f.capture_ready else "unavailable"
@@ -125,7 +148,8 @@ class Service:
         elif (not f.active and f.result_state=="confirmed" and f.evidence_play_ref
               and f.evidence_play_ref==f.result_play_ref and f.evidence_session==f.result_session==f.session
               and f.evidence_generation==f.result_generation==f.generation
-              and f.chart is not None and
+              and f.chart is not None and f.chart.chart_id is not None
+              and f.evidence_chart_id==f.result_chart_id==f.chart.chart_id and
               ((game=="iidx" and isinstance(f.result,IIDXResult) and (f.previous is None or isinstance(f.previous,IIDXResult))) or
                (game=="sdvx" and isinstance(f.result,SDVXResult) and (f.previous is None or isinstance(f.previous,SDVXResult))))):
             state,reason="confirmed",None
