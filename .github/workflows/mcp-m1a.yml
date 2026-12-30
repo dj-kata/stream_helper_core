@@ -41,6 +41,6 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libopengl0 libpulse0
+          sudo apt-get install -y libegl1 libgl1 libopengl0 libpulse0 libva2 libva-drm2 libdrm2 libxkbcommon0 libx11-6 libx11-xcb1 libxrandr2 libxrender1
       - name: Verify wheel isolation and core regression
         run: python packages/stream_helper_mcp/scripts/verify_packaging.py --core-regression
