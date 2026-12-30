@@ -89,7 +89,7 @@ def raw(frame):
                           input=frame,capture_output=True,timeout=12)
 
 @pytest.mark.parametrize("frame",[b"\xff\n",b'{"x":1,"x":2}\n',b'{"x":"\\ud800"}\n',b'{"x":NaN}\n',
-                                  b'{"x":1e999}\n',b"x"*(64*1024+1)+b"\n",b'{"x":' + b'['*40+b'0'+b']'*40+b'}\n'])
+                                  b'{"x":1e999}\n',b"x"*(64*1024+1)+b"\n",b'{"x":' + b'['*40+b'0'+b']'*40+b'}\n'], ids=["utf8","duplicate","surrogate","nan","infinite","oversize","depth"])
 def test_malformed_transport_fail_closed(frame):
     r=raw(frame)
     assert r.returncode==0 and r.stdout==b""
@@ -107,7 +107,8 @@ def test_no_network_or_data_access(tmp_path):
     # We explicitly monitor real app-like file extensions and credential names.
     script=r'''
 import sys
-from stream_helper_mcp.__main__ import main
+import anyio
+from stream_helper_mcp.server import serve
 def guard(event,args):
     if event in ("socket.connect","socket.bind","socket.getaddrinfo"):
         raise RuntimeError("NETWORK_DENIED")
@@ -115,9 +116,12 @@ def guard(event,args):
         p=args[0].lower()
         if p.endswith((".db",".sqlite",".sqlite3",".ini",".token")) or any(x in p for x in ("credentials","accounts.json","secrets.json")):
             raise RuntimeError("DATA_ACCESS_DENIED")
-sys.addaudithook(guard)
-sys.argv=["stream-helper-mcp","--fixture","both-play"]
-raise SystemExit(main())
+async def checked():
+    # Windows asyncio's own loopback self-pipe sockets are created while
+    # initializing the event loop, before any application server code.
+    sys.addaudithook(guard)
+    await serve("both-play")
+anyio.run(checked)
 '''
     async def run():
         async with Client(params(cwd=str(tmp_path),extra=["-c",script]),mode="2026-07-28",read_timeout_seconds=10) as c:

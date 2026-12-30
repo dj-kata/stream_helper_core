@@ -37,5 +37,10 @@ jobs:
       - name: Run MCP unit and stdio protocol tests
         working-directory: packages/stream_helper_mcp
         run: uv run --locked --no-sync python -m pytest -ra -q
+      - name: Install Linux Qt multimedia runtime for existing core regression
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libopengl0 libpulse0
       - name: Verify wheel isolation and core regression
         run: python packages/stream_helper_mcp/scripts/verify_packaging.py --core-regression
