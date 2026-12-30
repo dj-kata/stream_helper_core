@@ -127,3 +127,99 @@ def test_small_mono_rollback_between_two_evaluations():
     c.advance(100); assert g.evaluate(o).state=="valid"
     c.wall+=1; c.mono-=1_000_000
     assert g.evaluate(o).state=="timestamp_invalid"
+
+# R2: expiry is a nanosecond comparison, while valid_for_ms is a floor-rounded
+# response field. Every expected integer below is explicit; it isn't computed
+# with the production rounding formula.
+class NanoClock(Clock):
+    def __init__(self, uncertainty=0):
+        super().__init__()
+        self.uncertainty=uncertainty
+    def __call__(self):
+        return Sample(self.wall,self.mono,self.uncertainty)
+
+@pytest.mark.parametrize("game,ttl",[("iidx",5000),("sdvx",1000)])
+@pytest.mark.parametrize("remaining_ns,state,display_ms",[
+    (1_000_001,"valid",1),
+    (1_000_000,"valid",1),
+    (999_999,"valid",0),
+    (500_000,"valid",0),
+    (10_000,"valid",0),
+    (1,"valid",0),
+    (0,"expired",0),
+    (-1,"expired",0),
+])
+def test_r2_monotonic_ns_boundary(game,ttl,remaining_ns,state,display_ms):
+    c=NanoClock(); g=FreshnessGuard(c)
+    o=obs(game,c.wall-(ttl-2))
+    assert g.receive(o).state=="valid"
+    # Wall remains inside its own deadline and monotonic determines expiry.
+    c.wall+=1
+    c.mono+=2_000_000-remaining_ns
+    f=g.evaluate(o)
+    assert (f.state,f.age_ms,f.valid_for_ms)==(state,ttl-1,display_ms)
+
+@pytest.mark.parametrize("game,ttl",[("iidx",5000),("sdvx",1000)])
+@pytest.mark.parametrize("uncertainty_ns,state,display_ms",[
+    (0,"valid",1),
+    (1,"valid",0),
+    (10_000,"valid",0),
+    (100_000,"valid",0),
+    (999_999,"valid",0),
+    (1_000_000,"expired",0),
+    (1_000_001,"expired",0),
+    (20_000_000,"expired",0),
+    (20_000_001,"timestamp_invalid",None),
+])
+def test_r2_uncertainty_boundary(game,ttl,uncertainty_ns,state,display_ms):
+    c=NanoClock(uncertainty_ns); g=FreshnessGuard(c)
+    o=obs(game,c.wall-(ttl-1))
+    f=g.receive(o)
+    assert (f.state,f.valid_for_ms)==(state,display_ms)
+    assert f.age_ms==(None if state=="timestamp_invalid" else ttl-1)
+
+@pytest.mark.parametrize("game,ttl",[("iidx",5000),("sdvx",1000)])
+def test_r2_wall_expires_before_monotonic(game,ttl):
+    c=NanoClock(); g=FreshnessGuard(c); o=obs(game,c.wall-(ttl-1))
+    assert g.receive(o).state=="valid"
+    c.wall+=1; c.mono+=500_000
+    f=g.evaluate(o)
+    assert (f.state,f.age_ms,f.valid_for_ms)==("expired",ttl,0)
+    assert g.receive(o).state=="expired"
+
+@pytest.mark.parametrize("game,ttl",[("iidx",5000),("sdvx",1000)])
+def test_r2_heartbeat_subms_deadline_sticky_then_new_observation(game,ttl):
+    c=NanoClock(1); g=FreshnessGuard(c); o=obs(game,c.wall-(ttl-1))
+    assert g.receive(o).state=="valid"
+    # An uncertainty of 1 ns leaves exactly 999,999 ns at receive.
+    c.mono+=500_000
+    assert (g.receive(o).state,g.receive(o).valid_for_ms)==("valid",0)
+    c.mono+=499_998
+    assert g.receive(o).state=="valid"
+    c.mono+=1
+    assert g.receive(o).state=="expired"
+    assert g.receive(o).state=="expired"
+    c.wall+=1; c.mono+=1
+    assert g.receive(obs(game,c.wall)).state=="valid"
+
+@pytest.mark.parametrize("game",["iidx","sdvx"])
+def test_r2_future_timestamp_never_revives(game):
+    c=NanoClock(); g=FreshnessGuard(c)
+    o=obs(game,c.wall+1)
+    assert g.receive(o).state=="timestamp_invalid"
+    c.advance(1)
+    assert g.receive(o).state=="timestamp_invalid"
+    c.advance(1)
+    assert g.receive(obs(game,c.wall)).state=="valid"
+
+@pytest.mark.parametrize("game",["iidx","sdvx"])
+@pytest.mark.parametrize("field",["session","generation"])
+def test_r2_subms_observation_context_change_fences_old_value(game,field):
+    c=NanoClock(); g=FreshnessGuard(c); ttl=5000 if game=="iidx" else 1000
+    o=obs(game,c.wall-(ttl-1))
+    assert g.receive(o).state=="valid"
+    c.mono+=999_999
+    assert g.evaluate(o).state=="valid"
+    assert g.receive(obs(game,o.observed_ms,**{field:"new"})).state!="valid"
+    assert g.receive(o).state!="valid"
+    assert g.receive(obs(game,c.wall,**{field:"new"})).state=="valid"

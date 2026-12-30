@@ -142,9 +142,14 @@ class FreshnessGuard:
         if age < 0:
             self.invalidate(game)
             return Fresh("timestamp_invalid")
-        # floor the remaining duration (conservative); exact equality expires.
-        remaining = min(ttl-age, (deadline-now.mono_ns)//1_000_000)
-        if blocked or remaining <= 0:
+        # Compare the exact monotonic deadline first; a positive sub-ms
+        # remainder is still valid. Wall age is a separate strict boundary.
+        remaining_ns = deadline-now.mono_ns
+        if blocked or age >= ttl or remaining_ns <= 0:
             self.invalidate(game)
             return Fresh("expired", min(age,2**31-1), 0)
+        # Only the response's display duration is rounded down. A valid
+        # observation with valid_for_ms=0 has less than 1 ms remaining;
+        # rounding never contributes to the expiry decision.
+        remaining = min(ttl-age, remaining_ns//1_000_000)
         return Fresh("valid", age, remaining)
