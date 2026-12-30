@@ -79,9 +79,10 @@ get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/B
 | iidx-select / iidx-option / sdvx-select / sdvx-decide | 選曲等のみ、旧play scoreなし |
 | iidx-sp-play / iidx-dp-play / iidx-hyper-play | SP/DP、ANOTHER/HYPER、EX2165/BP11、PG1020/GR125、DP RANDOM |
 | iidx-zero / iidx-invalid / iidx-expired | 0とnullを区別、期限切れ旧値なし |
-| sdvx-normal-play / sdvx-ex-play | 通常8765432・EX4321／通常null・EX0 |
-| sdvx-normal-invalid / sdvx-ex-invalid / sdvx-invalid / sdvx-calibration-insufficient | 独立validフラグ・欠損 |
-| sdvx-expired / sdvx-unknown-chart | 1000ms境界、曲名難易度不明 |
+| sdvx-normal-play / sdvx-ex-play | 通常8765432・EX4321、集約valid=true／通常null・EX0有効、集約valid=false |
+| sdvx-normal-invalid / sdvx-ex-invalid | 通常null・EX4321／通常8765432・EX null、両方とも集約valid=false、片側観測freshness=valid |
+| sdvx-invalid / sdvx-calibration-insufficient | 両値null、個別/集約valid=false、観測時刻・age・残り時間null、freshness=unavailable |
+| sdvx-expired / sdvx-unknown-chart | 1000ms境界の失効（観測時刻あり、両値null、freshness=expired）、曲名難易度不明 |
 | iidx-result / sdvx-result | confirmed・保存結果の通常score維持、前best |
 | iidx-result-null / iidx-result-no-update | null指標、前best未更新 |
 | {iidx,sdvx}-pending / -delayed | pending／別プレー遅延unavailable |
@@ -89,7 +90,9 @@ get_current_result({"game":"iidx"})（fixture=iidx-result）は metrics EX3270/B
 | {iidx,sdvx}-session-change / -generation-change | 旧結果の相関不能、unavailable |
 | adapter-error / iidx-adapter-error / sdvx-adapter-error | 固定 ADAPTER_FAILURE・all片側異常時partial |
 
-R2: SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。初回と直前のwall/mono標本を両方比較し、微小な巻戻りも無効化。無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermark、無効観測時刻の有限拒否集合（最大2048/game）を保持。futureの不正日時はwatermarkを汚染せず同一観測の復活は禁止、拒否集合飽和時は停止。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。R1 redirect/実WSは未実装（M1b）。
+**M1aコードレビュー R1（M0の指摘番号とは別）**：SDVXの個別 score_valid/ex_score_valid は独立し、集約 valid = score_valid and ex_score_valid。0も有効な値。EX表示中は通常値なし。両方無効の場合は観測自体がない（score_observed_at/age_ms/valid_for_ms=null、freshness=unavailable、正常な取得不能）。有効だった観測が期限に達した場合のexpiredや、不正時刻を示すtimestamp_invalidと区別する。応答生成時刻 observed_at は共通時刻として維持する。古いスコアで補完しない。根拠：[SDVX本体の固定版](https://github.com/dj-kata/sdvx_helper/blob/7adfd877ebd75720a67fc5fc51dee8809217bbdb/src/developer_api_state.py#L241)・[既存API仕様](https://github.com/dj-kata/sdvx_helper/blob/7adfd877ebd75720a67fc5fc51dee8809217bbdb/docs/developer-api.md)。
+
+**M0 R2／M1aコードレビュー R2**：SDVX 0≤age<1000ms、IIDX暫定0≤age<5000ms。元観測時刻と単調期限で応答生成直前に再評価。同一観測の再送・heartbeat・snapshotで延長しない。時計差20ms tolerance は時計不連続検出のみ、TTL緩和なし。初回と直前のwall/mono標本を両方比較し、微小な巻戻りも無効化。無効/未来時刻、capture停止、世代変更を無効化。同一ゲーム1観測とwatermark、無効観測時刻の有限拒否集合（最大2048/game）を保持。futureの不正日時はwatermarkを汚染せず同一観測の復活は禁止、拒否集合飽和時は停止。失効の判定は壁時計の age 境界と uncertainty 補正済みmonotonic deadline のナノ秒差の早い方を用い、1ns残存はvalid、0nsちょうどはexpired。valid_for_ms は判定後の残存期間を保守的に整数msへ切り捨てた表示値（1ms未満の正の残存ではfreshness=validかつvalid_for_ms=0が成立）。丸めで期限を延長しない。age/valid_for は応答生成時点、後の伝送/読み上げまで現在性を保証しない。screen/select/result へライブTTLを流用しない。M0 R1 redirect/実WSは未実装（M1b）。
 
 stdio入力は1メッセージ64KiB、最大深度32、2048メッセージで安全終了（再起動必要）。重複JSON key、無効Unicode、非有限値、過大入力は固定診断で終了。stdoutは SDK protocol 専用。未認可command/URL/path/tool経路なし。stdio peerを OS が信頼して起動することが前提。
 
