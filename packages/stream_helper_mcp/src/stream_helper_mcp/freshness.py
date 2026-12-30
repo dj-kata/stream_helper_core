@@ -1,0 +1,118 @@
+"""Bounded, conservative wall/monotonic observation guard for M1a."""
+from dataclasses import dataclass
+import time
+from typing import Callable, Literal
+
+TTL_MS = {"iidx": 5000, "sdvx": 1000}
+# Tolerance only detects clock discontinuity; it never contributes to TTL.
+CLOCK_TOLERANCE_MS = 20
+MAX_TIMESTAMP_MS = 253402300799999
+
+@dataclass(frozen=True)
+class Sample:
+    wall_ms: int
+    mono_ns: int
+    # Bracket of wall sampling; a long preemption makes the pair unsuitable.
+    uncertainty_ns: int = 0
+
+def system_clock() -> Sample:
+    before = time.monotonic_ns()
+    wall = time.time_ns() // 1_000_000
+    after = time.monotonic_ns()
+    return Sample(wall, after, after-before)
+
+@dataclass(frozen=True)
+class Fresh:
+    state: Literal["valid", "expired", "unavailable", "timestamp_invalid"]
+    age_ms: int | None = None
+    valid_for_ms: int | None = None
+
+@dataclass(frozen=True)
+class Observation:
+    context: tuple[str, str, str, str]  # game/session/generation/play
+    observed_ms: int | None
+
+class FreshnessGuard:
+    """One bounded entry per game; never treat arrival/heartbeat as new evidence."""
+    def __init__(self, clock: Callable[[], Sample] = system_clock):
+        self.clock = clock
+        self._last: dict[str, tuple[Observation, Sample, int, bool]] = {}
+        self._watermark: dict[str, int] = {}
+
+    @staticmethod
+    def valid_sample(s: Sample) -> bool:
+        return (type(s.wall_ms) is int and 0 <= s.wall_ms <= MAX_TIMESTAMP_MS
+                and type(s.mono_ns) is int and s.mono_ns >= 0
+                and type(s.uncertainty_ns) is int and 0 <= s.uncertainty_ns <= CLOCK_TOLERANCE_MS*1_000_000)
+
+    def invalidate(self, game: str) -> None:
+        if game in self._last:
+            o, s, deadline, _ = self._last[game]
+            self._last[game] = (o, s, deadline, True)
+
+    def receive(self, obs: Observation, *, eligible: bool = True) -> Fresh:
+        game = obs.context[0]
+        ttl = TTL_MS[game]
+        now = self.clock()
+        old = self._last.get(game)
+        timestamp = obs.observed_ms
+        if not eligible:
+            self.invalidate(game)
+            return Fresh("unavailable")
+        if (not self.valid_sample(now) or type(timestamp) is not int
+                or not 0 <= timestamp <= MAX_TIMESTAMP_MS or timestamp > now.wall_ms):
+            self.invalidate(game)
+            return Fresh("timestamp_invalid")
+        if old and old[0] == obs:
+            # Repeated snapshot/heartbeat cannot re-anchor the deadline.
+            return self.evaluate(obs)
+        # Old evidence, including an equal timestamp on another session/play,
+        # can never revive a previous observation. Fresh monotonic evidence is
+        # required even if the application reuses the score or play ID.
+        if timestamp <= self._watermark.get(game, -1):
+            self.invalidate(game)
+            return Fresh("timestamp_invalid")
+        self._watermark[game] = timestamp
+        if old and not self._continuous(old[1], now):
+            self._last[game] = (obs, now, now.mono_ns, True)
+            return Fresh("timestamp_invalid")
+        age = now.wall_ms-timestamp
+        deadline = now.mono_ns + (ttl-age)*1_000_000 - now.uncertainty_ns
+        blocked = age >= ttl or deadline <= now.mono_ns
+        self._last[game] = (obs, now, deadline, blocked)
+        return Fresh("expired", min(age,2**31-1), 0) if blocked else self.evaluate(obs)
+
+    @classmethod
+    def _continuous(cls, start: Sample, now: Sample) -> bool:
+        if not cls.valid_sample(start) or not cls.valid_sample(now):
+            return False
+        wall = now.wall_ms-start.wall_ms
+        elapsed = now.mono_ns-start.mono_ns
+        return (wall >= 0 and elapsed >= 0
+                and abs(wall*1_000_000-elapsed) <= CLOCK_TOLERANCE_MS*1_000_000)
+
+    def evaluate(self, obs: Observation, *, eligible: bool = True, sample: Sample | None = None) -> Fresh:
+        game = obs.context[0]
+        old = self._last.get(game)
+        if not eligible:
+            self.invalidate(game)
+            return Fresh("unavailable")
+        if old is None or obs != old[0]:
+            return Fresh("unavailable")
+        _, start, deadline, blocked = old
+        now = self.clock() if sample is None else sample
+        if not self._continuous(start, now):
+            self.invalidate(game)
+            return Fresh("timestamp_invalid")
+        assert obs.observed_ms is not None
+        age = now.wall_ms-obs.observed_ms
+        ttl = TTL_MS[game]
+        if age < 0:
+            self.invalidate(game)
+            return Fresh("timestamp_invalid")
+        # floor the remaining duration (conservative); exact equality expires.
+        remaining = min(ttl-age, (deadline-now.mono_ns)//1_000_000)
+        if blocked or remaining <= 0:
+            self.invalidate(game)
+            return Fresh("expired", min(age,2**31-1), 0)
+        return Fresh("valid", age, remaining)

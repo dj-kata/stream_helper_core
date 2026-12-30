@@ -1,0 +1,143 @@
+"""Tool service maps synthetic observations into strict, public read views."""
+from datetime import datetime, timezone
+from .adapter import Adapter, Frame
+from .domain import *
+from .freshness import FreshnessGuard, Observation, system_clock
+
+TOOL_NAMES = ("get_status","get_capabilities","get_current_play","get_current_result")
+UNSUPPORTED = ["history","query","obs","settings","score_write"]
+
+def utc_ms(value: int) -> str:
+    # Integer conversion avoids float rounding at TTL boundaries.
+    seconds, millis = divmod(value,1000)
+    return datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=millis*1000).isoformat(timespec="milliseconds").replace("+00:00","Z")
+
+class Service:
+    def __init__(self, adapter: Adapter, clock=system_clock):
+        self.adapter = adapter
+        self.clock = clock
+        self.guard = FreshnessGuard(clock)
+        self._context = {}
+
+    def _frame(self, game):
+        try:
+            frame = self.adapter.observe(game)
+            if not isinstance(frame, Frame) or frame.game != game:
+                raise ValueError("ADAPTER_GAME_MISMATCH")
+        except Exception:
+            self.guard.invalidate(game)
+            raise
+        context = (frame.session, frame.generation, frame.play_ref)
+        if (self._context.get(game) not in (None, context)
+                or not (frame.available and frame.capture_ready and frame.active and frame.mode=="play")):
+            self.guard.invalidate(game)
+        self._context[game] = context
+        return frame
+
+    def _common(self, game, status, warnings=(), *, sample=None, **kw):
+        # The observation timestamp is the tool generation time, not an app claim.
+        return dict(game=game,ok=status!="error",status=status,observed_at=utc_ms((self.clock() if sample is None else sample).wall_ms),
+                    warnings=["SYNTHETIC_ONLY",*warnings],**kw)
+
+    def status(self, game):
+        games=("iidx","sdvx") if game=="all" else (game,)
+        rows=[]
+        for target in games:
+            f=self._frame(target)
+            rows.append(StatusRow(game=target,status="observed" if f.available else "unavailable",
+                                  data=StatusData(synthetic_available=f.available,reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE",mode=f.mode,capture_ready=f.capture_ready)))
+        count=sum(r.status=="observed" for r in rows)
+        status="observed" if count==len(rows) else "partial" if count else "unavailable"
+        return StatusOutput(**self._common(game,status,["GAME_UNAVAILABLE"] if count!=len(rows) else [],
+                                           data=AllStatus(games=rows) if game=="all" else rows[0].data))
+
+    def capabilities(self,game):
+        games=("iidx","sdvx") if game=="all" else (game,)
+        rows=[]
+        for target in games:
+            f=self._frame(target)
+            rows.append(CapabilityRow(game=target,status="observed" if f.available else "unavailable",
+                                      data=CapabilityData(synthetic_available=f.available,reason=None if f.available else "SYNTHETIC_GAME_UNAVAILABLE",implemented=list(TOOL_NAMES),
+                                                          available=list(TOOL_NAMES) if f.available else [],unsupported=UNSUPPORTED)))
+        count=sum(r.status=="observed" for r in rows)
+        status="observed" if count==len(rows) else "partial" if count else "unavailable"
+        return CapabilityOutput(**self._common(game,status,["GAME_UNAVAILABLE"] if count!=len(rows) else [],
+                                               data=AllCapabilities(games=rows) if game=="all" else rows[0].data))
+
+    def current_play(self,game):
+        f=self._frame(game)
+        eligible=f.available and f.capture_ready and f.active and f.mode=="play" and bool(f.play_ref)
+        obs=Observation((game,f.session,f.generation,f.play_ref or ""),f.observed_ms)
+        fresh=self.guard.receive(obs,eligible=eligible)
+        scores=None
+        warnings=[]
+        generation_sample=self.clock()
+        if eligible:
+            if game=="iidx" and not isinstance(f.scores,IIDXScore) or game=="sdvx" and not isinstance(f.scores,SDVXScore):
+                raise ValueError("ADAPTER_SCORE_MISMATCH")
+            scores=f.scores
+            # Immediately before constructing the actual view, recheck the original
+            # observation, not arrival time; no await or external work follows.
+            if fresh.state=="valid":
+                fresh=self.guard.evaluate(obs,eligible=eligible,sample=generation_sample)
+            if fresh.state!="valid":
+                warnings.append("LIVE_SCORE_EXPIRED" if fresh.state=="expired" else "CLOCK_INVALID")
+                if fresh.state=="expired":
+                    scores=(IIDXScore(ex_score=None,bp=None,valid=False,judge=None) if game=="iidx" else
+                            SDVXScore(score=None,score_valid=False,ex_score=None,ex_score_valid=False,
+                                      valid=False,score_display=scores.score_display))
+                else:
+                    scores=None
+            elif isinstance(scores,SDVXScore):
+                if scores.score_display=="ex_score":
+                    scores=scores.model_copy(update={"score":None,"score_valid":False,"valid":False})
+                    warnings.append("NORMAL_SCORE_NOT_DISPLAYED")
+                if not scores.score_valid:
+                    scores=scores.model_copy(update={"score":None})
+                if not scores.ex_score_valid:
+                    scores=scores.model_copy(update={"ex_score":None})
+                if not scores.score_valid and not scores.ex_score_valid:
+                    warnings.append("SCORE_NOT_VALID")
+            elif not scores.valid:
+                scores=IIDXScore(ex_score=None,bp=None,valid=False,judge=None)
+                warnings.append("SCORE_NOT_VALID")
+        if not f.available:
+            warnings.append("GAME_UNAVAILABLE")
+        at=utc_ms(f.observed_ms) if eligible and fresh.state in ("valid","expired") and f.observed_ms is not None else None
+        data=PlayData(mode=f.mode,capture_ready=f.capture_ready,selected_chart=f.chart if f.available and f.capture_ready else None,
+                      play_ref=f.play_ref if eligible else None,active=bool(eligible),option=f.option if eligible else None,
+                      scores=scores,score_observed_at=at,age_ms=fresh.age_ms,valid_for_ms=fresh.valid_for_ms,freshness=fresh.state)
+        status="observed" if f.available and f.capture_ready else "unavailable"
+        return PlayOutput(**self._common(game,status,warnings,sample=generation_sample,data=data))
+
+    def current_result(self,game):
+        f=self._frame(game)
+        reason="CURRENT_RESULT_AMBIGUOUS"
+        state="unavailable"
+        if not f.available:
+            reason="GAME_UNAVAILABLE"
+        elif not f.capture_ready:
+            pass
+        elif f.mode != "result":
+            state,reason="inactive","NOT_RESULT_SCREEN"
+        elif not f.active and f.result_state=="pending":
+            state,reason="pending","RESULT_PENDING"
+        elif (not f.active and f.result_state=="confirmed" and f.evidence_play_ref
+              and f.evidence_play_ref==f.result_play_ref and f.evidence_session==f.result_session==f.session
+              and f.evidence_generation==f.result_generation==f.generation
+              and f.chart is not None and
+              ((game=="iidx" and isinstance(f.result,IIDXResult) and (f.previous is None or isinstance(f.previous,IIDXResult))) or
+               (game=="sdvx" and isinstance(f.result,SDVXResult) and (f.previous is None or isinstance(f.previous,SDVXResult))))):
+            state,reason="confirmed",None
+        confirmed=state=="confirmed"
+        data=ResultData(result_status=state,certainty="synthetic_observed_non_atomic" if confirmed else None,
+                        play_ref=f.result_play_ref if confirmed else None, music=f.chart if confirmed else None,
+                        metrics=f.result if confirmed else None,previous=f.previous if confirmed else None,
+                        previous_definition="saved_before_current_registration" if confirmed and f.previous else None,
+                        chart_changed=False if confirmed else None, reason=reason)
+        return ResultOutput(**self._common(game,"observed" if confirmed else state,
+                                             ["NON_ATOMIC_LIVE"] if confirmed else ["NO_HISTORY_FALLBACK"],data=data))
+
+    def call(self,name,game):
+        return {"get_status":self.status,"get_capabilities":self.capabilities,
+                "get_current_play":self.current_play,"get_current_result":self.current_result}[name](game)
