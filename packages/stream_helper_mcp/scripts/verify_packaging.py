@@ -69,8 +69,10 @@ def inspect_wheel(wheel: Path, own: str, excluded: str) -> None:
         else:
             require(any(r.startswith("mcp==2.4.1") for r in requirements),
                     "MCP SDK pin missing")
+            require(any(r.startswith("websockets==16.0") for r in requirements),
+                    "WebSocket pin missing")
             require(not any(r.startswith("stream-helper-core") for r in requirements),
-                    "synthetic package depends on core")
+                    "MCP package depends on core")
         print(f"{own} wheel: files={len(names)}; dependency separation OK")
 
 
@@ -124,6 +126,10 @@ assert Path(stream_helper_mcp.__file__).is_relative_to(Path(sys.prefix))
 assert importlib.util.find_spec('stream_helper_core') is None
 assert importlib.util.find_spec('pytest') is None
 assert version('mcp') == '2.4.1'
+assert version('websockets') == '16.0'
+from stream_helper_mcp.live import LiveService
+from stream_helper_mcp.transport import Transport
+LiveService(Transport())  # construct only; no connection
 print('MCP standalone import; core/dev dependencies absent; SDK 2.4.1')
 """, cwd=tmp, env=env)
     run(entry, "--help", cwd=tmp, env=env)
@@ -153,6 +159,29 @@ async def main():
             assert result.structured_content['source_mode'] == 'synthetic'
             assert result.structured_content['game'] == 'iidx'
             print('Clean wheel stdio entry point:', mode, client.protocol_version, 'PASS')
+
+    from websockets.asyncio.server import serve
+    import json
+    async def screen(ws):
+        assert ws.request.path == '/api/v1?topics=screen'
+        await ws.send(json.dumps(dict(version=1, type='screen', timestamp_ms=1,
+            sequence=1, session_id='demo', play_id=None,
+            data=dict(mode='init', capture_ready=False, layout=None))))
+        await ws.wait_closed()
+
+    async with serve(screen, '127.0.0.1', 0) as a, serve(screen, '127.0.0.1', 0) as b:
+        x, y = (str(s.sockets[0].getsockname()[1]) for s in (a,b))
+        assert not {x,y}.intersection(('8769','8770'))
+        live = StdioServerParameters(command=sys.argv[1], cwd=Path.cwd(),
+            args=['--live','--iidx-port',x,'--sdvx-port',y])
+        for mode in ('legacy', 'auto'):
+            async with Client(live, mode=mode, read_timeout_seconds=10) as client:
+                result = await client.call_tool('get_status', {'game':'iidx'})
+                assert not result.is_error
+                body = result.structured_content
+                assert body['source_mode'] == 'live' and body['status'] == 'observed'
+                assert body['data']['capture_ready'] is False
+                print('Clean live wheel loopback:', mode, 'PASS')
 
 asyncio.run(main())
 """

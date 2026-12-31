@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "stream-helper-mcp"
 version = "0.1.0"
-description = "Synthetic read-only rhythm game MCP proof of concept"
+description = "Loopback and synthetic read-only rhythm game MCP proof of concept"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
-dependencies = ["mcp==2.4.1", "pydantic==2.12.5", "anyio==4.17.0"]
+dependencies = ["mcp==2.4.1", "pydantic==2.12.5", "anyio==4.17.0", "websockets==16.0"]
 
 [project.scripts]
 stream-helper-mcp = "stream_helper_mcp.__main__:main"

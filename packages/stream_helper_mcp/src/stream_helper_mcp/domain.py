@@ -1,4 +1,4 @@
-"""Strict read-only synthetic contract; no application/network dependencies."""
+"""Strict read-only contract; no application/network dependencies."""
 from __future__ import annotations
 
 from typing import Annotated, Literal
@@ -33,6 +33,7 @@ class Judge(Strict):
     good: NonNegative | None
     bad: NonNegative | None
     poor: NonNegative | None
+    cb: NonNegative | None = None
 
 class IIDXScore(Strict):
     ex_score: NonNegative | None
@@ -46,14 +47,28 @@ class SDVXScore(Strict):
     ex_score: NonNegative | None
     ex_score_valid: bool
     valid: bool
-    score_display: Literal["score", "ex_score"]
+    score_display: Literal["score", "ex_score"] | None
+
+class IIDXOption(Strict):
+    arrange: Short | None = None
+    assist: Short | None = None
+    flip: Short | None = None
+    gauge: Short | None = None
+    battle: bool | None = None
+    allscratch: bool | None = None
+    regularspeed: bool | None = None
 
 class IIDXResult(Strict):
+    judge: Judge | None = None
+    option: IIDXOption | None = None
+    dead: bool | None = None
     ex_score: NonNegative | None
     bp: NonNegative | None
     lamp: Short | None
 
 class SDVXResult(Strict):
+    score_display: Short | None = None
+    updated: bool | None = None
     score: NonNegative | None
     ex_score: NonNegative | None
     lamp: Short | None
@@ -149,3 +164,64 @@ class PlayOutput(Envelope):
 class ResultOutput(Envelope):
     game: Game
     data: ResultData | None
+
+# Separate output contracts keep fixture-only assertions out of Live tools/list.
+ToolName = Literal["get_status", "get_capabilities", "get_current_play", "get_current_result"]
+
+class LiveConnection(Strict):
+    real_connection: Literal["observed", "unavailable"]
+    reason: Literal["LIVE_UNAVAILABLE", "LIVE_BUSY", "ADAPTER_FAILURE"] | None
+    mode: Mode
+    capture_ready: bool | None
+
+class LiveCapabilityData(LiveConnection):
+    source: Literal["live_ws_v1"] = "live_ws_v1"
+    implemented: list[ToolName]
+    available: list[ToolName]
+    unconfirmed: list[ToolName]
+    unsupported: list[Literal["history", "query", "obs", "settings", "score_write"]]
+
+class LiveStatusRow(Strict):
+    game: Game
+    status: Status
+    data: LiveConnection
+
+class LiveCapabilityRow(Strict):
+    game: Game
+    status: Status
+    data: LiveCapabilityData
+
+class LiveAllStatus(Strict):
+    games: Annotated[list[LiveStatusRow], Field(min_length=2, max_length=2)]
+
+class LiveAllCapabilities(Strict):
+    games: Annotated[list[LiveCapabilityRow], Field(min_length=2, max_length=2)]
+
+class LivePlayData(PlayData):
+    certainty: Literal["observed_non_atomic"] | None
+    layout: Short | None
+
+class LiveResultData(ResultData):
+    certainty: Literal["observed_non_atomic"] | None
+    previous_definition: Literal["saved_before_current_registration", "independent_best_metrics"] | None
+    confirmation_sequence: Annotated[int, Field(ge=0)] | None
+
+class LiveEnvelope(Envelope):
+    source_mode: Literal["live"] = "live"
+    warnings: list[Literal["UNAUTHENTICATED_LIVE", "NON_ATOMIC_LIVE", "GAME_UNAVAILABLE",
+                           "NORMAL_SCORE_NOT_DISPLAYED", "SCORE_NOT_VALID", "LIVE_SCORE_EXPIRED",
+                           "CLOCK_INVALID", "ADAPTER_FAILURE", "NO_HISTORY_FALLBACK"]]
+
+class LiveStatusOutput(LiveEnvelope):
+    data: LiveConnection | LiveAllStatus | None
+
+class LiveCapabilityOutput(LiveEnvelope):
+    data: LiveCapabilityData | LiveAllCapabilities | None
+
+class LivePlayOutput(LiveEnvelope):
+    game: Game
+    data: LivePlayData | None
+
+class LiveResultOutput(LiveEnvelope):
+    game: Game
+    data: LiveResultData | None

@@ -1,4 +1,4 @@
-"""Bounded, conservative wall/monotonic observation guard for M1a."""
+"""Bounded, conservative wall/monotonic observation guard for synthetic and Live views."""
 from dataclasses import dataclass
 import time
 from typing import Callable, Literal
@@ -77,10 +77,11 @@ class FreshnessGuard:
         self.invalidate(obs.context[0])
         self._reject_observation(obs)
 
-    def receive(self, obs: Observation, *, eligible: bool = True) -> Fresh:
+    def receive(self, obs: Observation, *, eligible: bool = True, sample: Sample | None = None) -> Fresh:
         game = obs.context[0]
         ttl = TTL_MS[game]
-        now = self.clock()
+        # Anchor at original play reception, not after other topics/close.
+        now = self.clock() if sample is None else sample
         old = self._last.get(game)
         timestamp = obs.observed_ms
         continuous = self._sample_continuous(game, now)

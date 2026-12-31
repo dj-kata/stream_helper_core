@@ -1,4 +1,4 @@
-"""Synthetic observations only. An adapter supplies observations, not MCP responses."""
+"""Shared observation frame and explicit synthetic adapter. An adapter supplies observations, not MCP responses."""
 from dataclasses import dataclass, replace
 from typing import Protocol
 
@@ -31,6 +31,13 @@ class Frame:
     result_state: str = "inactive"
     result: IIDXResult | SDVXResult | None = None
     previous: IIDXResult | SDVXResult | None = None
+    reason: str | None = None
+    screen_only: bool = False
+    received: Sample | None = None
+    live_correlated: bool = False
+    chart_changed: bool | None = None
+    confirmation_sequence: int | None = None
+    layout: str | None = None
 
 class Adapter(Protocol):
     def observe(self, game: Game) -> Frame: ...
