@@ -24,6 +24,10 @@ MCPはstdioだけ。起動時に本人が **--fixture NAME または --live の�
 - screenだけで知った別プレーより古い、または同時刻のプレー・確定結果を現結果にしない。履歴は矛盾の拒否専用。ゲーム・session・プレー内で同じ元観測時刻の判定やスコア内容が変われば、元の内容を再送しても不採用。内容の一致だけで元観測の期限は延長しない。
 - SDVXだけは、同一IDの有効なplayから短いinit（inactiveを確認）を経て2秒未満で戻り、capture・順序・新しい元観測が揃う場合に復帰できる。screenの復帰は直接または発行側の判定保留を挟む場合（+1/+2）。未観測の中間画面そのものは証明できない。IIDXには適用しない。
 
+### M1b R5・R6：SDVX単独購読での復帰
+
+play画面でもID未確定・直前IDのplayが非activeで空なら、同じ観測期限で再開通知を待つ。この保留通知はスコアの根拠にしない。既知のinitと一致する非active通知、続く同一IDのactiveと画面、より新しい元観測を検査する。見えていない中間通知と、実際に受信したcapture停止・別画面は区別する。後者では同じIDの復帰を許可しない。wireの候補は暫定で、get_current_playの応答生成時に鮮度がvalidになって初めて終了状態を解除する。時間切れや失敗を常時購読・自動再接続で補わない。
+
 ## 合成WSだけで確認
 下記専用環境で python -m pytest -q。tests/test_transport.py、test_live_freshness.py、test_wire.py、test_live_entrypoint.py、test_live_protocol.py はM1b。テストはOS割当のloopbackのみ。固定Inspectorを専用prefixへ導入後、同じPythonで python -I scripts/check_live_inspector.py <prefix> を実行。合成WSの開始・終了、両プロトコル、部分成功と拒否を確認する。core側はルートから python packages/stream_helper_mcp/scripts/verify_packaging.py --core-regression。
 

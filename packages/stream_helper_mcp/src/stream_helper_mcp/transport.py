@@ -100,7 +100,7 @@ def _ocr_pending(play):
 
 async def _observe(ws, topics, tool, on_play, game):
     rows, seen = [], {}
-    wait_identity = None
+    wait_identity = deferred = None
     deadline = asyncio.get_running_loop().time() + _OBSERVE
     while True:
         if ws.rejected or asyncio.get_running_loop().time() >= deadline:
@@ -122,6 +122,27 @@ async def _observe(ws, topics, tool, on_play, game):
             on_play()
         rows.append(row)
         seen[row["type"]] = row
+        if (tool == "get_current_play" and game == "sdvx" and deferred is None
+                and "screen" in seen and "play" in seen):
+            screen, play = seen["screen"], seen["play"]
+            if (screen["data"].get("mode") == "play"
+                    and screen["data"].get("capture_ready") is True
+                    and screen.get("play_id") is None
+                    and play["data"].get("active") is False and play.get("play_id")
+                    and screen.get("session_id") == play.get("session_id")
+                    and _ocr_pending(play)):
+                deferred = (play["session_id"], play["play_id"])
+        if deferred is not None:
+            sid, pid = deferred
+            # The publisher may send the two resumed topics in either
+            # order. Keep the original deadline and never switch attempts.
+            if (row.get("session_id") != sid
+                    or (row["type"] == "screen" and (
+                        row["data"].get("mode") != "play"
+                        or row["data"].get("capture_ready") is not True
+                        or row.get("play_id") not in (None, pid)))
+                    or (row["type"] == "play" and row.get("play_id") != pid)):
+                raise TransportError()
         if wait_identity is not None:
             # Reject intervening identity/capture changes even if a later
             # frame immediately restores the old screen. Never combine
@@ -140,7 +161,10 @@ async def _observe(ws, topics, tool, on_play, game):
             )):
                 continue
         elif tool == "get_current_play" and game == "sdvx":
-            identity = _ocr_identity(seen["screen"], seen["play"])
+            screen, play = seen["screen"], seen["play"]
+            identity = _ocr_identity(screen, play)
+            if deferred is not None and identity != deferred:
+                continue
             if identity is not None and _ocr_pending(seen["play"]):
                 wait_identity = identity
                 continue

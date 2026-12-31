@@ -47,6 +47,7 @@ class LiveService:
                 frame = replace(frame, received=received)
             return frame
         except Exception:
+            self._decoder[game].interrupt()
             self._service.guard.invalidate(game)
             return Frame(game, available=False, mode="unknown", session="", generation="")
 
@@ -68,9 +69,13 @@ class LiveService:
             for g in games:
                 if g not in tasks:
                     self._frames[g] = Frame(g, available=False, mode="unknown", session="", generation="", reason="LIVE_BUSY")
-            return self._service.call(tool, game)
+            response = self._service.call(tool, game)
+            if game == "sdvx" and tool == "get_current_play":
+                self._decoder[game].finish_play(response.data.freshness == "valid")
+            return response
         except BaseException:
             for g in owned:
+                self._decoder[g].interrupt()
                 self._service.guard.invalidate(g)
             raise
         finally:

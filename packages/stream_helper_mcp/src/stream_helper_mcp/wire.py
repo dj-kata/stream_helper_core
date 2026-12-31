@@ -68,6 +68,18 @@ class Decoder:
         self._ended = False
         self._result_screen = None
         self._blocked = False
+        self._candidate = None
+
+    def finish_play(self, valid):
+        # Only the service knows the response-time wall/monotonic verdict.
+        if valid and self._candidate is not None:
+            self._active_screen = self._candidate
+            self._ended = False
+            self._resume_gap = None
+        self._candidate = None
+
+    def interrupt(self):
+        self._candidate = self._resume_gap = self._active_screen = None
 
     def _adopt(self, key):
         if self._last_play != key:
@@ -83,6 +95,26 @@ class Decoder:
         # Only negative fences: no past value supplies missing evidence.
         play, p = groups["play"][-1] if "play" in groups else (None, None)
         ref = play.play_id if play else screen.play_id
+        if self._resume_gap and s.mode == "play":
+            gap_seq, gap_play, gap_time, _ = self._resume_gap
+            # A missing notification isn't a witnessed departure. The
+            # only allowed intermediate state is SDVX deferred recognition.
+            for e, state in groups["screen"][:-1]:
+                if not (state.capture_ready and state.mode == "play" and e.play_id is None
+                        and e.sequence == gap_seq + 1 and screen.sequence == gap_seq + 2
+                        and gap_time <= e.timestamp_ms <= screen.timestamp_ms):
+                    self.interrupt()
+                    return False
+            for i, (e, data) in enumerate(groups.get("play", [])[:-1]):
+                if e.play_id != ref or (not data.active and not (
+                        i == 0 and len(groups["screen"]) == 2 and e.sequence == gap_play
+                        and data.observed_at_ms is None and not data.score_valid
+                        and not data.ex_score_valid)):
+                    self.interrupt()
+                    return False
+            if any(d.status != "inactive" for _, d in groups.get("result", [])):
+                self.interrupt()
+                return False
         # A positive screen observation remains a negative ordering fence
         # even if play/result in this batch contradict it.
         anchor = None
@@ -176,6 +208,9 @@ class Decoder:
             self._ended = True
         if s.mode == "play" and self._ended:
             gap = self._resume_gap
+            if (play and now_ms is not None and play.timestamp_ms > now_ms
+                    and p.observed_at_ms is not None and p.observed_at_ms <= now_ms):
+                return False
             can_resume = (self.game == "sdvx" and gap and s.capture_ready and
                           screen.play_id == ref and p and p.active
                           and screen.sequence - gap[0] in (1, 2) and play.sequence > gap[1]
@@ -190,8 +225,7 @@ class Decoder:
                         or not 0 <= screen.timestamp_ms - gap[2] < 2000):
                     self._resume_gap = None
                 return False
-            self._ended = False
-            self._resume_gap = None
+            # Provisional only: do not clear the fence before finish_play.
         return s.mode != "result" or not self._blocked
 
     def _score_consistent(self, plays, now_ms):
@@ -227,6 +261,7 @@ class Decoder:
 
     def decode(self, frames: list[dict], tool: str, *, now_ms: int | None = None) -> Frame:
         try:
+            self._candidate = None
             return self._decode(frames, tool, now_ms)
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
@@ -301,11 +336,14 @@ class Decoder:
             return base
         score = p.score_view()
         observed = p.observed_at_ms
-        if any(not old.capture_ready or old.mode != "play" or e.play_id != play.play_id
+        deferred = self._ended and self._resume_gap and len(groups["screen"]) == 2
+        if not deferred and any(not old.capture_ready or old.mode != "play" or e.play_id != play.play_id
                for e, old in groups["screen"][:-1]):
             return base
         # Invalidated observations cannot be brought back inside this batch.
-        for prior, earlier in groups["play"][:-1]:
+        for index, (prior, earlier) in enumerate(groups["play"][:-1]):
+            if deferred and index == 0 and not earlier.active:
+                continue  # exact inactive gap snapshot checked above
             if prior.play_id != play.play_id or not earlier.active:
                 return base
             if observed is not None and earlier.observed_at_ms is not None:
@@ -314,7 +352,12 @@ class Decoder:
                     return base
         if (self.game == "sdvx" and observed is not None and (p.score_valid or p.ex_score_valid)
                 and (now_ms is None or observed <= now_ms)):
-            self._active_screen = (screen.sequence, screen.timestamp_ms, play.sequence, observed)
+            self._candidate = (screen.sequence, screen.timestamp_ms, play.sequence, observed)
+            if now_ms is None:
+                # Standalone wire validation has no service clock. Record
+                # the initial screen only; it cannot authorize a resume.
+                if not self._ended:
+                    self._active_screen = self._candidate
         return replace(base, play_ref=play.play_id, active=True, observed_ms=observed,
                        chart=p.music.chart() if p.music else None, scores=score)
 
