@@ -79,8 +79,28 @@ def _validate(value, depth=0):
             _validate(child, depth + 1)
 
 
-async def _observe(ws, topics, tool, on_play):
+def _ocr_identity(screen, play):
+    """Collection predicate, not authorization or wire/freshness validation."""
+    s, p = screen["data"], play["data"]
+    pid, sid = play.get("play_id"), play.get("session_id")
+    if (s.get("mode") == "play" and s.get("capture_ready") is True
+            and p.get("active") is True
+            and isinstance(pid, str) and pid and isinstance(sid, str) and sid
+            and (screen.get("session_id"), screen.get("play_id")) == (sid, pid)):
+        return sid, pid
+    return None
+
+
+def _ocr_pending(play):
+    data = play["data"]
+    return (all(data.get(key) is False for key in ("valid", "score_valid", "ex_score_valid"))
+            and all(key in data and data[key] is None
+                    for key in ("score", "ex_score", "observed_at_ms")))
+
+
+async def _observe(ws, topics, tool, on_play, game):
     rows, seen = [], {}
+    wait_identity = None
     deadline = asyncio.get_running_loop().time() + _OBSERVE
     while True:
         if ws.rejected or asyncio.get_running_loop().time() >= deadline:
@@ -101,16 +121,28 @@ async def _observe(ws, topics, tool, on_play):
         if row["type"] == "play" and on_play is not None:
             on_play()
         rows.append(row)
-        seen[row["type"]] = row["data"]
+        seen[row["type"]] = row
+        if wait_identity is not None:
+            # Reject intervening identity/capture changes even if a later
+            # frame immediately restores the old screen. Never combine
+            # an OCR update with the preceding play's initial snapshot.
+            if (row.get("session_id") != wait_identity[0]
+                    or _ocr_identity(seen["screen"], seen["play"]) != wait_identity):
+                raise TransportError()
         if len(seen) != len(topics) or ws.messages > len(rows) or ws.incomplete:
             continue
         # Collection only. Identity, freshness and correlation belong to
         # the decoder; the set of topics isn't an atomic snapshot.
         if tool == "get_current_result":
-            mode = seen["screen"].get("mode")
+            mode = seen["screen"]["data"].get("mode")
             if mode == "play" or (mode == "result" and (
-                seen["play"].get("active") or seen["result"].get("status") == "inactive"
+                seen["play"]["data"].get("active") or seen["result"]["data"].get("status") == "inactive"
             )):
+                continue
+        elif tool == "get_current_play" and game == "sdvx":
+            identity = _ocr_identity(seen["screen"], seen["play"])
+            if identity is not None and _ocr_pending(seen["play"]):
+                wait_identity = identity
                 continue
         return rows
 
@@ -131,14 +163,14 @@ class Transport:
         self._active += 1
         try:
             async with asyncio.timeout(5):
-                return await self._once(self._ports[game], tool, on_play)
+                return await self._once(self._ports[game], tool, on_play, game)
         except Exception:
             pass
         finally:
             self._active -= 1
         raise TransportError()
 
-    async def _once(self, port, tool, on_play):
+    async def _once(self, port, tool, on_play, game):
         topics = _TOPICS[tool]
         uri = f"ws://{_HOST}:{port}/api/v1?topics={','.join(topics)}"
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -154,7 +186,7 @@ class Transport:
                     create_connection=_Bounded,
                 )
                 ws = await client
-            rows = await _observe(ws, topics, tool, on_play)
+            rows = await _observe(ws, topics, tool, on_play, game)
             async with asyncio.timeout(_CLOSE):
                 await ws.close()
             if ws.rejected or ws.incomplete or ws.messages != len(rows) or ws.close_code not in (1000, 1001):

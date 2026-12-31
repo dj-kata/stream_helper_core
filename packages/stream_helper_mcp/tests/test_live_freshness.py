@@ -211,3 +211,61 @@ def test_r2_ex_zero_expires():
             assert not expired.scores.ex_score_valid and expired.scores.score is None
             assert expired.score_observed_at == view.score_observed_at
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("delta", [0, 1])
+def test_blank_then_ocr_cannot_restore_last_observation(delta):
+    """A blank and its replacement can be collected within a single fetch."""
+    async def run():
+        async with Peer("sdvx", 0).connected() as peer:
+            assert (await peer.read()).freshness == "valid"
+            peer.advance(10)
+            original = peer.rows[2]
+            blank = dict(original, sequence=5, data=dict(
+                peer.play, score=None, ex_score=None, valid=False, score_valid=False,
+                ex_score_valid=False, score_display=None, observed_at_ms=None))
+            original["sequence"] = 6
+            peer.play["observed_at_ms"] += delta
+            original["timestamp_ms"] += 10
+            peer.rows.insert(2, blank)
+            view = await peer.read()
+            assert (view.freshness == "valid") == bool(delta)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("game", ["iidx", "sdvx"])
+@pytest.mark.parametrize("tool", ["get_status", "get_capabilities"])
+def test_partial_all_still_fences_successful_game(game, tool):
+    class Partial:
+        async def fetch(self, target, name, *, on_play):
+            if target != game:
+                raise OSError
+            if name == tool:
+                screen = samples(game, "play", 3000)[0]
+                return [dict(screen, sequence=3, play_id="B")]
+            rows = samples(game, "confirmed", 4000)
+            rows[2].update(timestamp_ms=1000, play_id="A")
+            rows[3].update(timestamp_ms=2000, play_id="A")
+            on_play()
+            return rows
+
+    async def run():
+        live = LiveService(Partial())
+        assert (await live.call_live(tool, "all")).status == "partial"
+        view = (await live.call_live("get_current_result", game)).data
+        assert view.result_status == "unavailable"
+        assert view.metrics is view.previous is None
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("game", ["iidx", "sdvx"])
+def test_future_conflict_does_not_poison_new_valid_observation(game):
+    async def run():
+        async with Peer(game, 0).connected() as peer:
+            peer.play["observed_at_ms"] += 10000
+            assert (await peer.read()).freshness == "timestamp_invalid"
+            peer.advance(10)
+            peer.play["observed_at_ms"] = peer.sample.wall_ms
+            peer.rows[2].update(sequence=6, timestamp_ms=peer.sample.wall_ms)
+            assert (await peer.read()).freshness == "valid"
+    asyncio.run(run())

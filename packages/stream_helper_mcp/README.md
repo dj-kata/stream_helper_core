@@ -14,9 +14,15 @@ MCPはstdioだけ。起動時に本人が **--fixture NAME または --live の�
 ## Live専用出力
 サーバー名 stream-helper-mcp-live、source_mode=live。全正常応答にUNAUTHENTICATED_LIVE・NON_ATOMIC_LIVE。入力はfixtureと同じで、構造化結果とtext JSONは同一内容。Liveの出力schemaはtools/listで取得する。エラーは固定コードのみ（入力拒否・不明ツール・LIVE_BUSY・LIVE_ADAPTER_FAILURE）。取得不能は原則unavailable。
 - status / capabilities：screenのみ。real_connection=observed/unavailable、画面とcapture_ready（未確認null）を区別。implementedは4種、availableは確認できた画面系のみ、unconfirmedは未確認。synthetic_availableなし。
-- play：選曲と現プレーを分ける。SDVX detect→decide。IIDXの6判定とEX/BPは公表値のみ、SDVXは通常/EX別valid。observed_at_msの受信時点と応答直前で下記R2の期限を確認する。認識前のSDVXを待つための常時購読はしない。play_refはゲーム・session・play IDから得る照合用の短縮ハッシュで認証ではない。wireにないchart_idを合成しない。
+- play：選曲と現プレーを分ける。SDVX detect→decide。IIDXの6判定とEX/BPは公表値のみ、SDVXは通常/EX別valid。observed_at_msの受信時点と応答直前で下記R2の期限を確認する。常時購読はしない。play_refはゲーム・session・play IDから得る照合用の短縮ハッシュで認証ではない。wireにないchart_idを合成しない。
 - result：現在の取得可能なresult画面、同じsession内の非active playと同一非null IDのconfirmed、時刻・曲訂正・遷移に矛盾なしの場合のみconfirmed。通常nullのscreen.play_idは証拠にしない。pending、画面外inactive、相関不足unavailableは成績なし。確定キーはゲーム別(session_id, confirmation_sequence)。外側sequence増加は新規保存を意味しない。SDVXのpreviousは独立したベスト値。確度はobserved_non_atomic。未観測の画面遷移や、矛盾のない旧集合と現在集合の識別はv1単独では保証不能。
 - 互換：fixtureの判定は維持。共用モデルはcb、IIDXのjudge/option/dead、SDVXのupdated/score_display等のnullable項目を追加し、未観測score_displayにnullを許容。入力・ツール数は不変。
+
+### M1b 独立レビュー後の判定
+
+- SDVXのget_current_playは初期スコアが未取得なら同じ接続で初回OCRを待つ。観測開始から1秒の上限は延長しない。通常・EXどちらか一方（0含む）でも取得を終える。空通知は直前値を無効にする。待機中に別プレー・画面離脱・capture停止を観測したら値を返さない。
+- screenだけで知った別プレーより古い、または同時刻のプレー・確定結果を現結果にしない。履歴は矛盾の拒否専用。ゲーム・session・プレー内で同じ元観測時刻の判定やスコア内容が変われば、元の内容を再送しても不採用。内容の一致だけで元観測の期限は延長しない。
+- SDVXだけは、同一IDの有効なplayから短いinit（inactiveを確認）を経て2秒未満で戻り、capture・順序・新しい元観測が揃う場合に復帰できる。screenの復帰は直接または発行側の判定保留を挟む場合（+1/+2）。未観測の中間画面そのものは証明できない。IIDXには適用しない。
 
 ## 合成WSだけで確認
 下記専用環境で python -m pytest -q。tests/test_transport.py、test_live_freshness.py、test_wire.py、test_live_entrypoint.py、test_live_protocol.py はM1b。テストはOS割当のloopbackのみ。固定Inspectorを専用prefixへ導入後、同じPythonで python -I scripts/check_live_inspector.py <prefix> を実行。合成WSの開始・終了、両プロトコル、部分成功と拒否を確認する。core側はルートから python packages/stream_helper_mcp/scripts/verify_packaging.py --core-regression。
@@ -29,7 +35,7 @@ MCPはstdioだけ。起動時に本人が **--fixture NAME または --live の�
 
 ## 導入（独立 checkout）
 
-uv 0.13.15、Python3.12 検証。既存アプリの .venv を触らない。作成後は固定環境 python で起動し、自動インストールしない。
+uv 0.13.15は検証版であり完全一致は必須としない（既存lockを --locked で読めることが必要）、Python 3.12.x は必須。既存アプリの .venv を触らない。作成後は固定環境 python で起動し、自動インストールしない。
 
 Linux:
 ```sh
@@ -52,17 +58,44 @@ $Python = Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts\python.exe'
 
 ## MCP Inspector
 
-公式 Inspector 2.21.0、Node 24.24.0（[公式CLI](https://github.com/modelcontextprotocol/inspector)）。初回取得にはネットワークが必要。テスト専用一時設定を使用し、既存環境を変更しない。PowerShell 7 の例（Python は上の絶対パス）:
+公式 Inspector 2.21.0 を固定（[公式CLI](https://github.com/modelcontextprotocol/inspector)）。Node.jsの公式対応範囲は `^22.23.4 || ^24.22.1 || >=26.12.1`（`npm.cmd view '@modelcontextprotocol/inspector@2.21.0' engines --json` で確認）。24.24.0 は前回の検証版で、26.15.0 も条件を満たす。正式リリースの三成分を数値比較する（pre-release・非正規表記は対象外）。Inspector のバージョン固定は維持する。初回取得にはネットワークが必要。テスト専用一時設定を使用し、既存環境を変更しない。PowerShell 7 の例（Python は上の絶対パス）:
 
 ```powershell
-$Inspector = '@modelcontextprotocol/inspector@2.21.0'
+function Test-InspectorNode([string]$Text) {
+    if ($Text -cnotmatch '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { return $false }
+    [version]$v = $null
+    if (-not [version]::TryParse($Text.Substring(1), [ref]$v)) { return $false }
+    return (($v.Major -eq 22 -and $v -ge [version]'22.23.4') -or
+            ($v.Major -eq 24 -and $v -ge [version]'24.22.1') -or
+            ($v -ge [version]'26.12.1'))
+}
+$NodeVersion = node --version
+if ($LASTEXITCODE -ne 0 -or -not (Test-InspectorNode $NodeVersion)) {
+    throw 'Inspector 2.21.0 requires stable Node ^22.23.4 || ^24.22.1 || >=26.12.1'
+}
+```
+
+両ゲームの合成Live検証（legacy / modern 各12件、4ツール、出力schema、部分成功・入力拒否）:
+
+```powershell
+$Prefix = Join-Path ([IO.Path]::GetTempPath()) ('mcp-inspector-' + [guid]::NewGuid().ToString('N'))
+npm.cmd install --prefix $Prefix --cache "$Prefix\npm-cache" --ignore-scripts --no-fund --no-audit --save-exact '@modelcontextprotocol/inspector@2.21.0'
+if ($LASTEXITCODE -ne 0) { throw 'Inspector install failed' }
+& $Python -I scripts/check_live_inspector.py $Prefix
+if ($LASTEXITCODE -ne 0) { throw 'Inspector Live checks failed' }
+```
+
+fixture でも CLI を直接確認できる。
+
+```powershell
+$Inspector = Join-Path $Prefix 'node_modules/@modelcontextprotocol/inspector/clients/launcher/build/index.js'
 $PriorStore = $env:MCP_INSPECTOR_SECRET_STORE
 $env:MCP_INSPECTOR_SECRET_STORE = 'memory'
 try {
     foreach ($Era in @('legacy','modern')) {
-        npx --yes $Inspector --cli --protocol-era $Era --method tools/list -- "$Python" -I -m stream_helper_mcp --fixture iidx-dp-play
+        node $Inspector --cli --protocol-era $Era --method tools/list -- "$Python" -I -m stream_helper_mcp --fixture iidx-dp-play
         if ($LASTEXITCODE -ne 0) { throw 'Inspector list failed' }
-        npx --yes $Inspector --cli --protocol-era $Era --method tools/call --tool-name get_current_play --tool-arg game=iidx -- "$Python" -I -m stream_helper_mcp --fixture iidx-dp-play
+        node $Inspector --cli --protocol-era $Era --method tools/call --tool-name get_current_play --tool-arg game=iidx -- "$Python" -I -m stream_helper_mcp --fixture iidx-dp-play
         if ($LASTEXITCODE -ne 0) { throw 'Inspector call failed' }
     }
 } finally {

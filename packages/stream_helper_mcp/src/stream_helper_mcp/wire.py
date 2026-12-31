@@ -60,52 +60,180 @@ class Decoder:
         self._floor = {}
         self._confirmation = None
         self._last_play = None
+        self._play_time = None
+        self._active_screen = None
+        self._resume_gap = None
+        self._score_mark = None
         self._old_plays = set()
         self._ended = False
         self._result_screen = None
         self._blocked = False
 
-    def _lineage(self, screen, s, groups):
-        # Only negative fences: no values from a previous observation can
-        # supply missing correlation evidence. An old ID cannot become the
-        # newest play by replaying it with a higher topic sequence.
-        if "play" in groups:
-            play, p = groups["play"][-1]
-            ref = play.play_id
-        else:
+    def _adopt(self, key):
+        if self._last_play != key:
+            if self._last_play is not None:
+                _require(len(self._old_plays) < 4096)
+                self._old_plays.add(self._last_play)
+            self._last_play = key
+            self._play_time = None
+            self._ended = self._blocked = False
+            self._result_screen = self._active_screen = self._resume_gap = self._score_mark = None
+
+    def _lineage(self, screen, s, groups, now_ms):
+        # Only negative fences: no past value supplies missing evidence.
+        play, p = groups["play"][-1] if "play" in groups else (None, None)
+        ref = play.play_id if play else screen.play_id
+        # A positive screen observation remains a negative ordering fence
+        # even if play/result in this batch contradict it.
+        anchor = None
+        for visible, state in groups["screen"]:
+            if state.mode != "play" or not state.capture_ready or not visible.play_id:
+                continue
+            key = _digest(visible.play_id)
+            if key in self._old_plays:
+                return False
+            if key != self._last_play and self._play_time is not None and visible.timestamp_ms <= self._play_time:
+                return False
+            if now_ms is not None and visible.timestamp_ms > now_ms:
+                return False
+            self._adopt(key)
+            self._play_time = max(visible.timestamp_ms, self._play_time or 0)
+            anchor = key
+        if anchor is not None and (not ref or _digest(ref) != anchor):
+            return False
+        if s.mode == "play" and screen.play_id is not None:
+            if p is not None and screen.play_id != ref:
+                return False
             ref = screen.play_id
         if ref:
             key = _digest(ref)
             if key in self._old_plays:
                 return False
-            if self._last_play != key:
-                if self._last_play is not None:
-                    _require(len(self._old_plays) < 4096)
-                    self._old_plays.add(self._last_play)
-                self._last_play = key
-                self._ended = self._blocked = False
-                self._result_screen = None
+            prior = self._play_time
+            # An unseen old ID can still contradict the last observed play.
+            # A result carries no screen ID; its inactive play is the only
+            # candidate for ordering, NOT the newer screen publication.
+            evidence = [play.timestamp_ms] if play else []
+            if s.mode == "play" and screen.play_id == ref:
+                evidence.append(screen.timestamp_ms)
+            if s.mode == "result":
+                result, r = groups["result"][-1] if "result" in groups else (None, None)
+                if result and r.status == "confirmed":
+                    if result.play_id != ref:
+                        return False
+                    evidence.append(result.timestamp_ms)
+            if prior is not None:
+                if key != self._last_play and (not evidence or min(evidence) <= prior):
+                    return False
+                if key == self._last_play and s.mode == "result" and (
+                        not evidence or min(evidence) < prior):
+                    return False
+            if key != self._last_play and now_ms is not None and any(t > now_ms for t in evidence):
+                return False
+            if s.mode == "result" and now_ms is not None and any(t > now_ms for t in evidence):
+                return False
+            self._adopt(key)
+            if s.mode == "play" and screen.play_id == ref and s.capture_ready:
+                clocks = [screen.timestamp_ms]
+                if p and p.active:
+                    clocks.append(play.timestamp_ms)
+                if now_ms is not None:
+                    clocks = [clock for clock in clocks if clock <= now_ms]
+                if clocks:
+                    self._play_time = max([*clocks, *([prior] if prior is not None else [])])
+            elif self._play_time is None and evidence:
+                self._play_time = min(evidence)
         if self._result_screen is not None and self._result_screen != screen.sequence:
-            # This includes a possible score-display switch. With no atomic
-            # generation in v1 we cannot distinguish exit/re-entry safely.
+            # Includes a display switch. Without atomic generation, rebinding
+            # across possible exit/reentry is unsafe.
             self._blocked = True
         if s.mode == "result" and ref:
             self._result_screen = screen.sequence
-        if "play" in groups and ref and not p.active:
+
+        # SDVX can legitimately resume the same ID across short init gaps.
+        # A full inactive sample, uninterrupted capture and one screen
+        # sequence increment on departure and up to two on return are required; no older
+        # score/time survives. IIDX doesn't get this exception.
+        if self.game == "sdvx" and ref and s.mode == "init" and s.capture_ready and p and not p.active:
+            active = self._active_screen
+            if (not self._ended and active and screen.play_id is None
+                    and screen.sequence == active[0] + 1 and play.sequence > active[2]
+                    and screen.timestamp_ms >= active[1] and play.timestamp_ms >= active[1]
+                    and play.timestamp_ms <= screen.timestamp_ms and p.observed_at_ms is None):
+                self._resume_gap = (screen.sequence, play.sequence, screen.timestamp_ms, active[3])
+            elif not self._resume_gap or self._resume_gap[:2] != (screen.sequence, play.sequence):
+                self._resume_gap = None
+        elif s.mode == "init" and s.capture_ready and p is None and self.game == "sdvx":
+            if self._active_screen and screen.sequence != self._active_screen[0] + 1:
+                self._active_screen = None
+            if self._resume_gap and screen.sequence != self._resume_gap[0]:
+                self._resume_gap = None
+        elif s.mode != "play":
+            self._resume_gap = None
+            self._active_screen = None
+
+        if p and ref and not p.active:
             self._ended = True
         if s.mode == "play" and self._ended:
-            return False
+            gap = self._resume_gap
+            can_resume = (self.game == "sdvx" and gap and s.capture_ready and
+                          screen.play_id == ref and p and p.active
+                          and screen.sequence - gap[0] in (1, 2) and play.sequence > gap[1]
+                          and 0 <= screen.timestamp_ms - gap[2] < 2000
+                          and play.timestamp_ms >= screen.timestamp_ms
+                          and (p.score_valid or p.ex_score_valid)
+                          and p.observed_at_ms is not None and p.observed_at_ms > gap[3]
+                          and p.observed_at_ms >= gap[2]
+                          and p.observed_at_ms <= play.timestamp_ms)
+            if not can_resume:
+                if (not s.capture_ready or not gap or screen.sequence - gap[0] not in (1, 2)
+                        or not 0 <= screen.timestamp_ms - gap[2] < 2000):
+                    self._resume_gap = None
+                return False
+            self._ended = False
+            self._resume_gap = None
         return s.mode != "result" or not self._blocked
 
-    def decode(self, frames: list[dict], tool: str) -> Frame:
+    def _score_consistent(self, plays, now_ms):
+        # One observation digest + time + sticky conflict bit. Neither a
+        # re-publication nor replay of the original value can clear conflict.
+        consistent = True
+        for event, data in plays:
+            if not data.active or not event.play_id or _digest(event.play_id) != self._last_play:
+                continue
+            observed = data.observed_at_ms
+            if observed is None:
+                continue
+            # A future observation must reach FreshnessGuard for the sticky
+            # timestamp-invalid fence, but may not poison this watermark.
+            if now_ms is not None and observed > now_ms:
+                continue
+            fields = event.data
+            keys = (("valid", "judge", "ex_score", "bp") if self.game == "iidx" else
+                    ("valid", "score", "ex_score", "score_valid", "ex_score_valid", "score_display"))
+            digest = _digest([fields[k] for k in keys])
+            previous = self._score_mark
+            if previous and observed < previous[0]:
+                consistent = False
+                continue
+            if previous and observed == previous[0]:
+                consistent = not previous[2] and digest == previous[1]
+                if not consistent:
+                    self._score_mark = (observed, previous[1], True)
+            else:
+                self._score_mark = (observed, digest, False)
+                consistent = True
+        return consistent
+
+    def decode(self, frames: list[dict], tool: str, *, now_ms: int | None = None) -> Frame:
         try:
-            return self._decode(frames, tool)
+            return self._decode(frames, tool, now_ms)
         except (KeyError, TypeError, ValueError, OverflowError):
             pass
         # Do not include validation errors (which can contain raw input).
         raise ValueError("INVALID_WIRE")
 
-    def _decode(self, frames, tool):
+    def _decode(self, frames, tool, now_ms):
         _require(0 < len(frames) <= 32)
         screen_only = tool in ("get_status", "get_capabilities")
         _require(screen_only or tool in ("get_current_play", "get_current_result"))
@@ -120,26 +248,37 @@ class Decoder:
                 self._retired.add(self._session)
             self._session, self._floor, self._confirmation = sid, {}, None
             self._last_play = self._result_screen = None
+            self._play_time = self._active_screen = self._resume_gap = self._score_mark = None
             self._old_plays.clear()
             self._ended = self._blocked = False
+        next_floor = self._floor.copy()
         for event, data in batch:
             history = groups[event.type]
             mark = event.sequence, _digest(event.model_dump())
-            prior = self._floor.get(event.type)
+            prior = next_floor.get(event.type)
             if prior:
-                _require(mark[0] > prior[0] or mark == prior)
+                if not (mark[0] > prior[0] or mark == prior):
+                    self._floor = next_floor
+                    raise ValueError("INVALID_WIRE")
                 if mark == prior and history:
                     continue
-            # Keep even the high-water mark of an incomplete observation.
-            self._floor[event.type] = mark
+            next_floor[event.type] = mark
             history.append((event, data))
-        _require(all(groups.values()))
+        if not all(groups.values()):
+            self._floor = next_floor
+            raise ValueError("INVALID_WIRE")
         screen, s = groups["screen"][-1]
         mode = "decide" if s.mode == "detect" else s.mode
         base = Frame(self.game, mode=mode, session=sid, generation=sid,
                      capture_ready=s.capture_ready, screen_only=screen_only,
                      layout=getattr(s, "layout", None))
-        consistent = self._lineage(screen, s, groups)
+        consistent = self._lineage(screen, s, groups, now_ms)
+        if consistent:
+            self._floor = next_floor
+        else:
+            # A contradictory old play/result must not supersede B's topic
+            # floor, even if its outer sequence claims to be newer.
+            self._floor["screen"] = next_floor["screen"]
         if screen_only:
             active = consistent and s.mode == "play" and screen.play_id is not None
             return replace(base, active=active, play_ref=screen.play_id if active else None)
@@ -148,6 +287,8 @@ class Decoder:
         base = replace(base, observed_ms=p.observed_at_ms)
         if not consistent:
             return replace(base, result_state="unavailable")
+        if not self._score_consistent(groups["play"], now_ms):
+            return base
         selection = groups["select"][-1][1].music
         if s.mode == "result":
             return self._result(base, groups)
@@ -171,6 +312,9 @@ class Decoder:
                 if earlier.observed_at_ms > observed or (
                         earlier.observed_at_ms == observed and earlier.score_view() != score):
                     return base
+        if (self.game == "sdvx" and observed is not None and (p.score_valid or p.ex_score_valid)
+                and (now_ms is None or observed <= now_ms)):
+            self._active_screen = (screen.sequence, screen.timestamp_ms, play.sequence, observed)
         return replace(base, play_ref=play.play_id, active=True, observed_ms=observed,
                        chart=p.music.chart() if p.music else None, scores=score)
 

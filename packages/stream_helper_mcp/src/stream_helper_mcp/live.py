@@ -27,7 +27,17 @@ class LiveService:
         samples = []
         try:
             rows = await self.transport.fetch(game, tool, on_play=lambda: samples.append(self.clock()))
-            frame = self._decoder[game].decode(rows, tool)
+            frame = self._decoder[game].decode(
+                rows, tool, now_ms=self.clock().wall_ms
+            )
+            # A subscription may start with a blank even when the last
+            # call had a valid score. Waiting for OCR must not hide that
+            # gap from the guard or permit replaying that last sample.
+            if game == "sdvx" and any(
+                row["type"] == "play" and not row["data"]["score_valid"]
+                and not row["data"]["ex_score_valid"] for row in rows
+            ):
+                self._service.guard.invalidate(game)
             # Repeated publications with the same observation must not move
             # its monotonic anchor forward. Bracket the first matching receipt.
             if frame.observed_ms is not None:
