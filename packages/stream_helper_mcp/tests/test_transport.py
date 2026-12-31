@@ -212,11 +212,14 @@ def test_interrupted(stage, failure):
                 raise OSError(MARK)
             await asyncio.Future()
 
+        # On Windows the Proactor re-arms accept with a new task for
+        # every connection. Compare outside the listener lifetime rather
+        # than mistaking its next accept for a leaked client task.
+        before = asyncio.all_tasks()
         async with await asyncio.start_server(peer, HOST, 0) as server:
             a = port(server)
             api = t.Transport(a, 1)
             loop = asyncio.get_running_loop()
-            before = asyncio.all_tasks()
             async with audited(a, 1):
                 limit = 0.25 if failure == "timeout" else 2.0
                 with (patch.object(loop, "sock_connect", stall if stage == "dial" else loop.sock_connect),
@@ -229,8 +232,11 @@ def test_interrupted(stage, failure):
                         await task
                     if stage != "dial":
                         await asyncio.wait_for(done.wait(), 3)
-            assert asyncio.all_tasks() <= before
-            assert api._active == 0
+        async with asyncio.timeout(1):
+            while not asyncio.all_tasks() <= before:
+                await asyncio.sleep(0.01)
+        assert asyncio.all_tasks() <= before
+        assert api._active == 0
 
     asyncio.run(exercise())
 
